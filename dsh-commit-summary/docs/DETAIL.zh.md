@@ -1,1 +1,1 @@
-![commit_summary 工具返回一行可直接用于提交信息的简短摘要](preview.svg)
+![提交历史中的某个节点带有插件返回的一行简短摘要](preview.svg)

@@ -1,30 +1,35 @@
 /**
  * Commit summary — host half.
  *
- * Registers one tool, `commit_summary`, that answers the question "что было
- * сделано в этой сессии?" as a single Russian line short enough to be a git
- * commit subject.
+ * Registers one human command, `/commit-summary`, that answers the question
+ * "что было сделано в этой сессии?" as a single Russian line short enough to be
+ * a git commit subject. Nothing here is exposed to the model: commands are
+ * invoked by a person — from the chat or from the plugin's sidebar panel — and
+ * the model never receives a tool for this.
  *
- * The tool reads the live session log through the calling agent — human
+ * The command reads the live session log through the receiving agent — human
  * prompts, the files the session wrote or edited, and the last assistant
  * result — and asks the configured model for the wording. The model request is
  * auxiliary: it is not part of the conversation. When no model route is
- * available, or the request fails, the tool answers with a short deterministic
- * Russian line instead of an error, so a commit message is always available.
+ * available, or the request fails, the command answers with a short
+ * deterministic Russian line instead of an error, so a commit message is
+ * always available.
  *
  * @module @local/dsh-commit-summary
  */
 
 /** Services this host half cannot work without. */
-export const inject = ['tools']
+export const inject = ['commands']
 
-/** Tool name as the model sees it. */
-const TOOL_NAME = 'commit_summary'
+/** Command name without the leading slash. */
+const COMMAND_NAME = 'commit-summary'
+/** Command description shown in the human command catalog. */
+const COMMAND_DESCRIPTION = 'Краткое описание сессии для коммита, только вручную / commit summary'
 /** Default subject length; the usual git convention for a commit subject. */
 const DEFAULT_MAX_LENGTH = 72
-/** Tool-level deadline, enforced by the tool registry. */
-const TOOL_TIMEOUT_MS = 60_000
-/** Auxiliary request deadline inside the tool. */
+/** Largest configurable auxiliary-request deadline. */
+const MAX_TIMEOUT_MS = 60_000
+/** Auxiliary request deadline. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 /** Output-token cap for the auxiliary request. Reasoning models spend part of
  * it on thinking, so a one-line answer still needs headroom. */
@@ -68,7 +73,7 @@ function normalizeOptions(config) {
     provider: provider !== undefined && model !== undefined ? provider : undefined,
     model: provider !== undefined && model !== undefined ? model : undefined,
     timeoutMs: Number.isFinite(raw.timeoutMs) && raw.timeoutMs >= 1000
-      ? Math.min(Math.trunc(raw.timeoutMs), TOOL_TIMEOUT_MS)
+      ? Math.min(Math.trunc(raw.timeoutMs), MAX_TIMEOUT_MS)
       : DEFAULT_REQUEST_TIMEOUT_MS,
     useModel: raw.useModel !== false,
   }
@@ -162,14 +167,17 @@ function rememberFiles(files, block) {
  * Read the session log into the facts a commit summary needs.
  *
  * @param {import('@deepseek-ai/dsh-session').Session} session - the live session.
- * @returns {{prompts: string[], files: string[], fileCount: number, area?: string, lastResult: string, toolCalls: number}} the facts.
+ * @returns {{ok: boolean, prompts: string[], files: string[], fileCount: number, area?: string, lastResult: string, toolCalls: number}} the facts, with `ok: false` when the log could not be read.
  */
 function readFacts(session) {
-  let messages = []
+  let messages
   try {
     messages = session.deriveMessages()
   } catch {
-    messages = []
+    return { ok: false, prompts: [], files: [], fileCount: 0, lastResult: '', toolCalls: 0 }
+  }
+  if (!Array.isArray(messages)) {
+    return { ok: false, prompts: [], files: [], fileCount: 0, lastResult: '', toolCalls: 0 }
   }
   const prompts = []
   const otherPrompts = []
@@ -201,6 +209,7 @@ function readFacts(session) {
   }
   const changed = [...files]
   return {
+    ok: true,
     prompts: prompts.length > 0 ? prompts : otherPrompts,
     files: changed.slice(0, MAX_FILES),
     fileCount: changed.length,
@@ -544,23 +553,26 @@ function heuristicSummary(facts, maxLength) {
 }
 
 /**
- * Build the tool result for one call.
+ * Build the result for one manual call.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context.
  * @param {ReturnType<typeof normalizeOptions>} options - resolved options.
  * @param {unknown} agent - the calling agent.
- * @param {{maxLength?: unknown, focus?: unknown}} args - tool arguments.
- * @param {AbortSignal} signal - the tool signal.
+ * @param {{maxLength?: unknown, focus?: unknown}} args - optional focus and length hints.
+ * @param {AbortSignal} signal - the invocation signal.
  * @returns {Promise<{summary: string, source: 'model' | 'heuristic', files: string[], fileCount: number, note?: string}>} the result.
  */
 async function summarize(ctx, options, agent, args, signal) {
   const session = agent !== null && typeof agent === 'object' ? agent.session : undefined
   if (session === undefined || session === null || typeof session.deriveMessages !== 'function') {
-    throw new Error('commit_summary: нет активной сессии, по которой можно составить описание')
+    throw new Error('нет активной сессии, по которой можно составить описание')
   }
   const maxLength = clampLength(args?.maxLength, options.maxLength)
   const focus = oneLine(args?.focus, 160)
   const facts = readFacts(session)
+  if (facts.ok !== true) {
+    throw new Error('не удалось прочитать журнал сессии')
+  }
   const digest = buildDigest(facts)
   const request = composeRequest(digest, maxLength)
   if (focus.length > 0) request.user = `${request.user}\n\nНа что обратить внимание: ${focus}.`
@@ -589,84 +601,55 @@ async function summarize(ctx, options, agent, args, signal) {
 }
 
 /**
- * Create the tool definition.
+ * Render one command result: the subject alone, or the subject followed by the
+ * reason the local fallback was used.
+ *
+ * @param {{summary: string, note?: string}} result - the summary result.
+ * @returns {string} the text the command row shows.
+ */
+function commandText(result) {
+  return result.note === undefined ? result.summary : `${result.summary}\n\n(${result.note})`
+}
+
+/**
+ * Create the human command definition.
+ *
+ * The handler runs directly against the receiving agent: it never creates a
+ * model message and the model never sees a tool for it, so the summary is
+ * produced only when a person asks for it.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context.
  * @param {ReturnType<typeof normalizeOptions>} options - resolved options.
- * @returns {object} the tool definition.
+ * @returns {object} the command definition.
  */
-function createDefinition(ctx, options) {
+function createCommand(ctx, options) {
   return {
-    name: TOOL_NAME,
-    description: [
-      'Describe what this session did as ONE very short Russian line suitable as a git commit subject.',
-      'Reads the live session log: the user\'s prompts, the files the session wrote or edited, and the last result.',
-      'Use it only for a commit subject for this session\'s work, not for a general summary, a PR description, or reviewing a commit or diff.',
-      'The line is always Russian. Present it verbatim as the first line of your reply; do not put it in a code fence or wrap it in a sentence.',
-    ].join(' '),
-    parameters: {
-      type: 'object',
-      properties: {
-        maxLength: {
-          type: 'integer',
-          description: `Maximum characters in the line; defaults to ${options.maxLength}.`,
-          minimum: 24,
-          maximum: 200,
-        },
-        focus: {
-          type: 'string',
-          description: 'Optional hint about what to emphasize, such as a module or a change the user cares about.',
-        },
-      },
-      additionalProperties: false,
-    },
-    timeoutMs: TOOL_TIMEOUT_MS,
-    output: {
-      schema: {
-        type: 'object',
-        properties: {
-          summary: { type: 'string', description: 'The Russian line to use as the commit subject.' },
-          source: { type: 'string', enum: ['model', 'heuristic'], description: 'Whether the wording came from the model or the local fallback.' },
-          files: { type: 'array', items: { type: 'string' }, description: 'Files the session changed, up to a display cap.' },
-          fileCount: { type: 'integer', description: 'How many files the session changed in total.' },
-          note: { type: 'string', description: 'Why the fallback was used, when it was.' },
-        },
-        required: ['summary', 'source'],
-        additionalProperties: false,
-      },
-      render(args, value) {
-        const summary = value !== null && typeof value === 'object' && typeof value.summary === 'string'
-          ? value.summary
-          : ''
-        const note = value !== null && typeof value === 'object' && typeof value.note === 'string'
-          ? value.note
-          : ''
-        const blocks = []
-        if (summary.length > 0) blocks.push({ type: 'text', text: summary })
-        if (note.length > 0) blocks.push({ type: 'text', text: `(${note})` })
-        return blocks.length > 0 ? blocks : [{ type: 'text', text: '' }]
-      },
-    },
+    name: COMMAND_NAME,
+    description: COMMAND_DESCRIPTION,
+    input: { hint: 'на что обратить внимание (необязательно)' },
     /**
-     * Run one summary request against the calling agent's session.
+     * Produce one summary for the receiving agent's session.
      *
-     * @param {{maxLength?: unknown, focus?: unknown}} args - tool arguments.
-     * @param {import('@deepseek-ai/dsh-tools').ToolRunContext} exec - run context.
-     * @returns {Promise<object>} the summary result.
+     * @param {{agent: {session: unknown}, rawInput?: string, signal: AbortSignal}} invocation - the command invocation.
+     * @returns {Promise<{kind: 'success', text: string} | {kind: 'error', text: string}>} the command result.
      */
-    async execute(args, exec) {
-      let agent = exec.agent
-      if (agent === undefined || agent === null) {
-        const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
-        if (typeof agents?.currentInitiator === 'function') agent = agents.currentInitiator()
+    async handler(invocation) {
+      try {
+        const focus = typeof invocation.rawInput === 'string' ? invocation.rawInput.trim() : ''
+        const result = await summarize(ctx, options, invocation.agent, focus.length > 0 ? { focus } : {}, invocation.signal)
+        return { kind: 'success', text: commandText(result) }
+      } catch (error) {
+        return {
+          kind: 'error',
+          text: `commit-summary: ${error instanceof Error ? error.message : String(error)}`,
+        }
       }
-      return summarize(ctx, options, agent, args, exec.signal)
     },
   }
 }
 
 /**
- * Host plugin entry: register the commit-summary tool.
+ * Host plugin entry: register the manual commit-summary command.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin context.
  * @param {unknown} config - the Loader row config.
@@ -674,5 +657,6 @@ function createDefinition(ctx, options) {
  */
 export function apply(ctx, config) {
   const options = normalizeOptions(config)
-  ctx.effect(() => ctx.tools.register(createDefinition(ctx, options)), 'commit-summary: tool')
+  ctx.effect(() => ctx.commands.register(createCommand(ctx, options)), 'commit-summary: command')
 }
+

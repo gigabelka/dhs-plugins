@@ -1,24 +1,24 @@
 /**
  * Runnable checks for the commit-summary host half, using a fake Cordis context,
  * a fake session log and a fake LLM service. Run with `node selftest.mjs`.
+ *
+ * The fake context deliberately exposes no `tools` service: the plugin must
+ * register a human command only, so the model never receives a tool for it.
  */
 import assert from 'node:assert/strict'
-import { apply } from './index.js'
+import { apply, inject } from './index.js'
 
 /**
- * Build a context stub that records the registered tool.
+ * Build a context stub that records the registered command.
  * @param {object} services - services returned by `ctx.get`.
  * @returns {{ctx: object, definitions: object[]}} the stub and the registrations.
  */
 function makeContext(services) {
   const definitions = []
   const ctx = {
-    tools: {
+    commands: {
       register(definition) {
         definitions.push(definition)
-        return () => {}
-      },
-      restrict() {
         return () => {}
       },
     },
@@ -69,6 +69,35 @@ function makeLlm(chunks) {
   }
 }
 
+/**
+ * Run one command invocation against a fresh registration.
+ * @param {object} options - row config.
+ * @param {object} services - fake services, including `__agent`.
+ * @param {string} [rawInput] - text typed after the command name.
+ * @returns {Promise<{definition: object, result: object}>} the definition and the command result.
+ */
+async function runCommand(options, services, rawInput = '') {
+  const { ctx, definitions } = makeContext(services)
+  apply(ctx, options)
+  assert.equal(definitions.length, 1, 'one command is registered')
+  const [definition] = definitions
+  const controller = new AbortController()
+  const result = await definition.handler({
+    agent: services.__agent,
+    rawInput,
+    attachments: [],
+    signal: controller.signal,
+    commandId: 'command-1',
+  })
+  return { definition, result }
+}
+
+/** Split the command text into subject and note, as the client does. */
+function splitResult(text) {
+  const [first, ...rest] = String(text).split('\n')
+  return { summary: first.trim(), note: rest.join(' ').replace(/^\(/, '').replace(/\)$/, '').trim() }
+}
+
 const messages = [
   { role: 'system', content: [{ type: 'text', text: 'system prompt' }] },
   prompt('Создай плагин для описания сессии.'),
@@ -82,28 +111,16 @@ const messages = [
   prompt('Сделай строку короче.'),
 ]
 
-/** Run one tool call against a fresh registration. */
-async function runTool(options, services, args = {}) {
-  const { ctx, definitions } = makeContext(services)
-  apply(ctx, options)
-  assert.equal(definitions.length, 1, 'one tool is registered')
-  const [definition] = definitions
-  const exec = {
-    agent: services.__agent,
-    signal: new AbortController().signal,
-    arguments: args,
-  }
-  const value = await definition.execute(args, exec)
-  return { definition, value }
-}
+// 0. The host half declares only the human command surface.
+assert.deepEqual(inject, ['commands'], 'the host half depends on commands, not tools')
 
-// 1. Model wording wins and is cleaned up.
+// 1. The command is registered under its manual name and the model wording wins.
 {
   const agent = {
     session: makeSession(messages),
     model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) },
   }
-  const { definition, value } = await runTool({}, {
+  const { definition, result } = await runCommand({}, {
     __agent: agent,
     llm: makeLlm([
       { type: 'text-delta', text: '«Добавлен плагин ' },
@@ -111,69 +128,61 @@ async function runTool(options, services, args = {}) {
       { type: 'finish', reason: { kind: 'stop' } },
     ]),
   })
-  assert.equal(definition.name, 'commit_summary')
-  assert.equal(value.source, 'model')
-  assert.equal(value.summary, 'Добавлен плагин описания сессии для коммитов')
-  assert.deepEqual(value.files, ['src/plugin.js', 'src/new.js'], 'only files the session changed')
-  const blocks = definition.output.render({}, value)
-  assert.deepEqual(blocks, [{ type: 'text', text: 'Добавлен плагин описания сессии для коммитов' }])
+  assert.equal(definition.name, 'commit-summary')
+  assert.equal(result.kind, 'success')
+  assert.equal(result.text, 'Добавлен плагин описания сессии для коммитов')
 }
 
-// 2. Without any LLM service the local fallback still answers in Russian.
+// 2. Without any LLM service the local fallback still answers in Russian, and the
+//    reason stays on its own line so the first line is copy-ready.
 {
   const agent = { session: makeSession(messages), model: { current: () => undefined } }
-  const { definition, value } = await runTool({}, { __agent: agent })
-  assert.equal(value.source, 'heuristic')
-  assert.match(value.summary, /^src: правки в 2 файлах$/u)
-  assert.equal(value.fileCount, 2)
-  const blocks = definition.output.render({}, value)
-  assert.equal(blocks.length, 2, 'the subject and the reason are separate blocks')
-  assert.equal(blocks[0].text, value.summary)
-  assert.match(blocks[1].text, /^\(.+\)$/u)
+  const { result } = await runCommand({}, { __agent: agent })
+  const { summary, note } = splitResult(result.text)
+  assert.equal(result.kind, 'success')
+  assert.equal(summary, 'src: правки в 2 файлах')
+  assert.match(note, /эвристика|Маршрут/u)
 }
 
 // 3. A failed stream falls back and reports why.
 {
   const agent = { session: makeSession(messages), model: { current: () => ({ provider: 'p', model: 'm' }) } }
-  const { value } = await runTool({}, {
+  const { result } = await runCommand({}, {
     __agent: agent,
     llm: makeLlm([{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH', message: 'bad key' } } }]),
   })
-  assert.equal(value.source, 'heuristic')
-  assert.match(value.note, /bad key/u)
+  assert.equal(result.kind, 'success')
+  assert.match(splitResult(result.text).note, /bad key/u)
 }
 
-// 4. Long answers are cut at the requested length, config overrides are honoured.
+// 4. Long answers are cut at the configured length.
 {
   const agent = { session: makeSession(messages), model: { current: () => ({ provider: 'p', model: 'm' }) } }
   const long = 'Очень длинное описание работы, которое никак не помещается в заголовок коммита и требует обрезки по границе слова'
-  const { value } = await runTool({ maxLength: 40 }, {
+  const { result } = await runCommand({ maxLength: 40 }, {
     __agent: agent,
     llm: makeLlm([{ type: 'text-delta', text: long }, { type: 'finish', reason: { kind: 'stop' } }]),
   })
-  assert.ok(value.summary.length <= 40, `summary is ${value.summary.length} chars`)
-  assert.ok(value.summary.endsWith('…'))
+  const { summary } = splitResult(result.text)
+  assert.ok(summary.length <= 40, `summary is ${summary.length} chars`)
+  assert.ok(summary.endsWith('…'))
 }
 
 // 5. An explicit route from config is used, and an empty log is handled.
 {
   const agent = { session: makeSession([]), model: { current: () => undefined } }
-  const { value } = await runTool({ provider: 'p', model: 'm' }, {
+  const { result } = await runCommand({ provider: 'p', model: 'm' }, {
     __agent: agent,
     llm: makeLlm([{ type: 'text-delta', text: 'Изменений нет' }, { type: 'finish', reason: { kind: 'stop' } }]),
   })
-  assert.equal(value.source, 'model')
-  assert.equal(value.summary, 'Изменений нет')
+  assert.equal(splitResult(result.text).summary, 'Изменений нет')
 }
 
-// 6. A missing session is a clear tool error, not a crash.
+// 6. A missing session is a clear error result, not a crash.
 {
-  const { ctx, definitions } = makeContext({})
-  apply(ctx, {})
-  await assert.rejects(
-    () => definitions[0].execute({}, { signal: new AbortController().signal, agent: undefined }),
-    /нет активной сессии/u,
-  )
+  const { result } = await runCommand({}, { __agent: undefined })
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /нет активной сессии/u)
 }
 
 // 7. A prepared call asks for the least reasoning effort, so a reasoning model
@@ -195,17 +204,16 @@ async function runTool(options, services, args = {}) {
       }
     },
   }
-  const { value } = await runTool({}, { __agent: agent, llm })
+  const { result } = await runCommand({}, { __agent: agent, llm })
   assert.equal(controls.reasoningEffort, 'minimal')
   assert.equal(controls.maxTokens, 1024)
-  assert.equal(value.source, 'model')
-  assert.equal(value.summary, 'Починен разбор журнала сессии')
+  assert.equal(splitResult(result.text).summary, 'Починен разбор журнала сессии')
 }
 
 // 8. Adapters that deliver the text only in `block-end` are still understood.
 {
   const agent = { session: makeSession(messages), model: { current: () => ({ provider: 'p', model: 'm' }) } }
-  const { value } = await runTool({}, {
+  const { result } = await runCommand({}, {
     __agent: agent,
     llm: {
       stream() {
@@ -217,8 +225,7 @@ async function runTool(options, services, args = {}) {
       },
     },
   })
-  assert.equal(value.source, 'model')
-  assert.equal(value.summary, 'Исправлено описание сессии')
+  assert.equal(splitResult(result.text).summary, 'Исправлено описание сессии')
 }
 
 // 9. Ordinary model formatting is stripped: fences, bold, lead-in, quotes, period.
@@ -231,12 +238,11 @@ async function runTool(options, services, args = {}) {
     ['- `Добавлен` плагин описания сессии', 'Добавлен плагин описания сессии'],
   ]
   for (const [raw, expected] of cases) {
-    const { value } = await runTool({}, {
+    const { result } = await runCommand({}, {
       __agent: agent,
       llm: makeLlm([{ type: 'text-delta', text: raw }, { type: 'finish', reason: { kind: 'stop' } }]),
     })
-    assert.equal(value.source, 'model', `model answer kept for ${JSON.stringify(raw)}`)
-    assert.equal(value.summary, expected)
+    assert.equal(splitResult(result.text).summary, expected, `formatting kept for ${JSON.stringify(raw)}`)
   }
 }
 
@@ -249,24 +255,53 @@ async function runTool(options, services, args = {}) {
     ] })
   }
   const agent = { session: makeSession([prompt('Перепиши модуль.'), ...many]), model: { current: () => undefined } }
-  const { value } = await runTool({}, { __agent: agent })
-  assert.equal(value.fileCount, 30, 'the real number of changed files is reported')
-  assert.equal(value.files.length, 12, 'the file list stays capped')
-  assert.equal(value.summary, 'src: правки в 30 файлах')
+  const { result } = await runCommand({}, { __agent: agent })
+  assert.equal(splitResult(result.text).summary, 'src: правки в 30 файлах')
 }
 
 // 11. Truncation drops a trailing punctuation and a dangling preposition.
 {
   const agent = { session: makeSession(messages), model: { current: () => ({ provider: 'p', model: 'm' }) } }
-  const { value } = await runTool({ maxLength: 38 }, {
+  const { result } = await runCommand({ maxLength: 38 }, {
     __agent: agent,
     llm: makeLlm([
       { type: 'text-delta', text: 'Добавлен плагин описания сессии в проект для' },
       { type: 'finish', reason: { kind: 'stop' } },
     ]),
   })
-  assert.equal(value.summary, 'Добавлен плагин описания сессии…')
-  assert.ok(value.summary.length <= 38)
+  const { summary } = splitResult(result.text)
+  assert.equal(summary, 'Добавлен плагин описания сессии…')
+  assert.ok(summary.length <= 38)
 }
 
+// 12. Text typed after the command reaches the model as a focus hint.
+{
+  const agent = { session: makeSession(messages), model: { current: () => ({ provider: 'p', model: 'm' }) } }
+  let seen = ''
+  const llm = {
+    stream(options) {
+      seen = JSON.stringify(options)
+      return (async function* generate() {
+        yield { type: 'text-delta', text: 'Добавлен плагин описания сессии' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  await runCommand({}, { __agent: agent, llm }, 'обрати внимание на панель')
+  assert.match(seen, /обрати внимание на панель/u)
+}
+
+// 13. An unreadable session log is an error, not a misleading "no changes".
+{
+  const session = {
+    deriveMessages() {
+      throw new Error('log unavailable')
+    },
+    id: 's-1',
+  }
+  const agent = { session, model: { current: () => undefined } }
+  const { result } = await runCommand({}, { __agent: agent })
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /не удалось прочитать журнал сессии/u)
+}
 console.log('selftest: ok')

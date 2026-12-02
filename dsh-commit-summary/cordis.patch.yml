@@ -1,5 +1,4 @@
-# Commit summary: one tool that turns the live session into a short Russian line
-# for a git commit message.
+# Commit summary: one human command plus a sidebar entry; the model gets no tool.
 - insert:
     - id: commit-summary
       name: '@local/dsh-commit-summary'
