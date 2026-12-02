@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Commit summary",
+    "description": "Adds the commit_summary tool: one very short Russian line about what the session did, ready for a git commit message. Ask for it in chat — for example «дай описание для коммита» or «give me a commit message». It reads only the live session log (the user's prompts, the files the session wrote or edited, and the last result) and asks the current model for the wording, so each call is one extra model request outside the conversation. The output is always Russian, covers the whole session rather than the staged diff, and ignores files changed only inside a shell command; when the model route is unavailable or the request fails, a short line is compiled locally.",
+    "detail": "docs/DETAIL.md"
+  }
+}
