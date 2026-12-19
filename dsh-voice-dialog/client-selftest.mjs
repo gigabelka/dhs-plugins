@@ -12,7 +12,13 @@ let prepareCount = 0
 const wsPaths = []
 const playRequests = []
 const prepareRequests = []
+const speechTextRequests = []
 const storage = new Map()
+let copiedViewerText = null
+let speechTextErrorCount = 0
+let gateNextSpeechText = false
+let releaseSpeechTextGate = null
+const viewerTextForSeq = (seq) => `Текст ответа ${seq}: за\u0301мок и замо\u0301к.`
 
 class FakeAudioContext {
   constructor() {
@@ -156,6 +162,8 @@ const React = {
   Fragment: Symbol('Fragment'),
   createElement(type, props, ...children) { return { type, props: { ...(props || {}), children } } },
   useState(initial) { return [initial, () => {}] },
+  useRef(initial) { return { current: initial } },
+  useLayoutEffect() {},
   useEffect() {},
   useSyncExternalStore(storeGet, getSnapshot) { return getSnapshot() },
 }
@@ -183,6 +191,21 @@ const sandbox = {
       const chars = body.seq >= 30 ? 150 : 40
       return { ok: true, status: 200, json: async () => ({ ok: true, wsUrl: `ws://tts.test${wsPath}`, sampleRate: 24000, chars, segments: 1 }) }
     }
+    if (String(url).startsWith('/api/dsh-voice-dialog/speech-text?')) {
+      const parsed = new URL(String(url), 'http://voice.test')
+      const seq = Number(parsed.searchParams.get('seq'))
+      speechTextRequests.push({ sessionId: parsed.searchParams.get('sessionId'), seq })
+      if (gateNextSpeechText) {
+        gateNextSpeechText = false
+        await new Promise((resolve) => { releaseSpeechTextGate = resolve })
+      }
+      if (speechTextErrorCount > 0) {
+        speechTextErrorCount -= 1
+        throw new Error('viewer network failure')
+      }
+      const text = viewerTextForSeq(seq)
+      return { ok: true, status: 200, json: async () => ({ ok: true, seq, chars: text.length, text }) }
+    }
     throw new Error('unexpected fetch ' + url)
   },
   AudioContext: FakeAudioContext,
@@ -191,6 +214,11 @@ const sandbox = {
   localStorage: {
     getItem: (key) => storage.has(key) ? storage.get(key) : null,
     setItem: (key, value) => storage.set(key, String(value)),
+  },
+  navigator: {
+    clipboard: {
+      writeText: async (text) => { copiedViewerText = text },
+    },
   },
 }
 sandbox.__ModuleLoader__ = { load(module) { captured = module } }
@@ -298,6 +326,13 @@ function collectRendered(node, out = []) {
   return out
 }
 
+function gatherText(node) {
+  if (Array.isArray(node)) return node.map(gatherText).join('')
+  if (typeof node === 'string') return node
+  if (node === null || node === undefined || typeof node !== 'object') return ''
+  return gatherText(node.props?.children)
+}
+
 const tUi = (key) => key === 'elapsedTime' ? '{current} / {total}' : key
 const finishedNotice = renderForTest(registered.get('voice-dialog-notice').component({ sessionId: 'sess-1', t: tUi }))
 const finishedNodes = collectRendered(finishedNotice)
@@ -320,6 +355,81 @@ assert.equal(finishedSlider.props['aria-valuetext'], '0:01 / 0:01')
 assert.equal(finishedSlider.props.style['--dsh-voice-progress'], '100%')
 assert.equal(finishedNodes.some((node) => node.props?.['aria-live'] === 'polite'), false, 'the player must not duplicate the single live status')
 assert.equal(finishedNodes.some((node) => node.props?.['data-dsh-voice-replay'] !== undefined), false, 'finished playback has one clear replay action')
+assert.ok(finishedNodes.find((node) => node.props?.['data-dsh-voice-text-open'] !== undefined), 'prepared text exposes a separate-window trigger')
+assert.equal(finishedNodes.some((node) => node.props?.['data-dsh-voice-text-dialog'] !== undefined), false, 'the text window is closed until requested')
+assert.equal(speechTextRequests.length, 0, 'prepared text is not downloaded until the viewer is opened')
+
+// The separate window shows the exact synthesized string on demand. Only its
+// highlighted spans are presentational; gathering their text returns every
+// original character, combining accent included. Copy uses that same string.
+const viewerNoticeProps = { sessionId: 'sess-1', t: tUi }
+const renderNotice = (extra = {}) => renderForTest(registered.get('voice-dialog-notice').component({ ...viewerNoticeProps, ...extra }))
+controller.openText('sess-1')
+await waitFor(() => controller.getSnapshot().textView.status === 'ready', 1000, 'viewer text loaded')
+assert.deepEqual(speechTextRequests, [{ sessionId: 'sess-1', seq: 2 }])
+let textView = controller.getSnapshot().textView
+assert.equal(textView.open, true)
+assert.equal(textView.seq, 2)
+assert.equal(textView.text, viewerTextForSeq(2), 'the viewer uses the fetched prepared text verbatim')
+assert.equal(textView.chars, viewerTextForSeq(2).length)
+assert.equal(textView.marks, 2, 'combining acute marks are counted for the legend')
+assert.equal(playCount, 1, 'opening the viewer never starts another synthesis')
+let viewerNodes = collectRendered(renderNotice())
+let dialogNode = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-dialog'] !== undefined)
+assert.ok(dialogNode, 'the viewer renders a dialog')
+assert.equal(dialogNode.props.role, 'dialog')
+assert.equal(dialogNode.props['aria-modal'], 'true')
+assert.equal(dialogNode.props['aria-labelledby'], 'dsh-voice-text-title')
+let paperNode = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-paper'] !== undefined)
+assert.ok(paperNode, 'the viewer renders the synthesis text')
+assert.equal(gatherText(paperNode.props.children), viewerTextForSeq(2), 'highlighting changes presentation only, never the synthesized text')
+let marks = collectRendered(paperNode.props.children).filter((node) => typeof node.props?.className === 'string' && node.props.className.includes('dsh-voice-text-mark'))
+assert.equal(marks.length, 2)
+assert.deepEqual(marks.map(gatherText), ['а\u0301', 'о\u0301'])
+assert.equal(viewerNodes.some((node) => node.props?.['data-dsh-voice-text-copy'] !== undefined), true, 'the window offers copying the exact text')
+assert.equal(viewerNodes.some((node) => node.props?.['data-dsh-voice-text-close'] !== undefined), true, 'the window has an explicit close control')
+const copyStatusNode = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-copy-status'] !== undefined)
+assert.ok(copyStatusNode, 'copy feedback has its own live region')
+assert.equal(copyStatusNode.props.role, 'status')
+assert.equal(copyStatusNode.props['aria-live'], 'polite')
+const copyButton = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-copy'] !== undefined)
+copyButton.props.onClick()
+await wait(5)
+assert.equal(copiedViewerText, viewerTextForSeq(2), 'Copy writes the exact text including U+0301')
+controller.openText('sess-1')
+await wait(20)
+assert.equal(speechTextRequests.length, 1, 'requesting the already-open viewer does not duplicate the fetch')
+
+let portalCalls = 0
+function TestDocumentPortal({ children }) { return children }
+viewerNodes = collectRendered(renderNotice({ useDocumentPortal: () => { portalCalls += 1; return TestDocumentPortal } }))
+assert.equal(portalCalls, 1, 'the window uses the host document portal hook')
+assert.ok(viewerNodes.find((node) => node.props?.['data-dsh-voice-text-dialog'] !== undefined), 'the portaled window still renders the dialog')
+
+const closeButton = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-close'] !== undefined)
+closeButton.props.onClick()
+textView = controller.getSnapshot().textView
+assert.equal(textView.open, false)
+assert.equal(textView.text, '', 'closing the window drops its text from client state')
+assert.equal(collectRendered(renderNotice()).some((node) => node.props?.['data-dsh-voice-text-dialog'] !== undefined), false)
+
+// A viewer request that fails can be repeated from the window.
+speechTextErrorCount = 1
+controller.openText('sess-1')
+await waitFor(() => controller.getSnapshot().textView.status === 'error', 1000, 'viewer network failure surfaced')
+textView = controller.getSnapshot().textView
+assert.equal(textView.errorCode, 'SPEECH_TEXT_FAILED')
+assert.equal(textView.text, '')
+viewerNodes = collectRendered(renderNotice())
+assert.ok(viewerNodes.find((node) => node.props?.['data-dsh-voice-text-error'] !== undefined), 'the open window shows its own load error')
+const retryTextButton = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-retry'] !== undefined)
+assert.ok(retryTextButton)
+retryTextButton.props.onClick()
+await waitFor(() => controller.getSnapshot().textView.status === 'ready', 1000, 'viewer retry loaded the text')
+assert.equal(controller.getSnapshot().textView.text, viewerTextForSeq(2))
+assert.equal(speechTextRequests.length, 3)
+assert.equal(playCount, 1, 'viewer retries never resynthesize')
+controller.closeText()
 
 // Replay and scrubbing use the cached PCM: no second synthesis request or WebSocket.
 controller.replay('sess-1')
@@ -355,12 +465,26 @@ assert.equal(playCount, 1)
 assert.equal(prepareCount, 1)
 
 // The player buffers 2.5 s before starting, unless the whole short answer is done.
+gateNextSpeechText = true
+controller.openText('sess-1')
+await waitFor(() => typeof releaseSpeechTextGate === 'function', 1000, 'viewer request held open')
+assert.equal(controller.getSnapshot().textView.status, 'loading')
 wsPaths.push('/hold')
 es.deliver({ type: 'final', message: { seq: 4, turn: 2, step: 1, chars: 40 } })
 await waitPreparing(4, 2, 'seq 4 requested preparation')
 assert.equal(playCount, 1, 'final alone does not start synthesis')
+assert.equal(controller.getSnapshot().textView.open, true, 'the window stays open for the new answer')
+assert.equal(controller.getSnapshot().textView.status, 'preparing')
+assert.equal(controller.getSnapshot().textView.text, '', 'the previous answer text disappears immediately')
+releaseSpeechTextGate()
+await wait(30)
+assert.equal(controller.getSnapshot().textView.status, 'preparing')
+assert.equal(controller.getSnapshot().textView.text, '', 'a late response for the superseded text is ignored')
 es.deliver({ type: 'speech-ready', seq: 4, chars: 41 })
 await waitFor(() => playCount === 2 && instances.ws.length === 2, 1500, 'hold stream created')
+await waitFor(() => controller.getSnapshot().textView.status === 'ready' && controller.getSnapshot().textView.seq === 4, 1500, 'viewer loaded the new answer')
+assert.equal(controller.getSnapshot().textView.text, viewerTextForSeq(4))
+controller.closeText()
 const held = instances.ws[1]
 await wait(40)
 assert.equal(controller.getSnapshot().phase, 'loading', 'must not start with only 1.5 s buffered')

@@ -23,6 +23,7 @@ const PREFIX = '/api/dsh-voice-dialog'
 const EVENTS_PATH = `${PREFIX}/events`
 const PREPARE_PATH = `${PREFIX}/prepare`
 const PLAY_PATH = `${PREFIX}/play`
+const SPEECH_TEXT_PATH = `${PREFIX}/speech-text`
 
 /** Defaults for the local CosyVoice deployment. */
 const DEFAULT_BASE_URL = 'http://127.0.0.1:50000'
@@ -392,6 +393,63 @@ export function normalizeSpeechStress(text) {
 }
 
 /**
+ * Bring the model-prepared spoken text to the consistent punctuation expected
+ * by the synthesizer. The preparation prompt asks for literary punctuation,
+ * but a generated reply can still contain an ellipsis CosyVoice does not split
+ * on, a missing space after a sentence mark, repeated marks, a decimal dot, or
+ * a paragraph/list item without a final punctuation mark. Any of those either
+ * hides a sentence boundary (a long phrase the model can cut short or repeat)
+ * or splits a number into separate phrases. This function changes only
+ * punctuation and the spacing around it; words and stress marks are untouched.
+ *
+ * @param {unknown} text - cleaned prepared speech text.
+ * @returns {string} the same text with normalized punctuation.
+ */
+export function normalizeSpeechPunctuation(text) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  let normalized = text.replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ')
+
+  // CosyVoice's sentence splitter knows `. ? ! ; :` but not U+2026, so an
+  // ellipsis would not end a phrase. A full stop is the reliable spoken pause.
+  normalized = normalized.replace(/…+/g, '.')
+  normalized = normalized.replace(/\.{2,}/g, '.')
+
+  // The Russian number normalizer reads `1,5` as "одна целая пять десятых",
+  // while `1.5` (and even more so a sentence-split `1` + `5`) is a date or
+  // nonsense to it. Convert simple decimal dots; keep dotted dates and
+  // version-like numbers (2.5.1, 03.05.2026) intact for the server's rules.
+  normalized = normalized.replace(/(?<![\d.])(\d+)\.(\d+)(?!\d)(?!\.\d)/g, '$1,$2')
+
+  // Remove whitespace before punctuation and normalize runs of marks.
+  normalized = normalized.replace(/[ \t]+([,.;:!?])/g, '$1')
+  normalized = normalized.replace(/([,;:])\1+/g, '$1')
+  normalized = normalized.replace(/[!?]{2,}/g, (marks) => marks.includes('?') ? '?' : '!')
+
+  // Put one space after punctuation when the next sentence or clause starts
+  // without one. Do not touch decimal commas (`1,5`), times (`12:30`) or
+  // dotted identifiers/domains (`example.com`) followed by a lowercase letter.
+  normalized = normalized.replace(/([,;:!?])(?=[A-Za-zА-Яа-яЁё«"„“])/g, '$1 ')
+  normalized = normalized.replace(/([.!?])(?=[A-ZА-ЯЁ«"„“])/g, '$1 ')
+  normalized = normalized.replace(/([.!?][»"”')\]]+)(?=[A-Za-zА-Яа-яЁё«"„“])/g, '$1 ')
+  normalized = normalized.replace(/[ \t]{2,}/g, ' ')
+
+  const lines = []
+  for (const rawLine of normalized.split('\n')) {
+    let line = rawLine.trim()
+    if (line === '' || !/[\p{L}\p{N}]/u.test(line)) continue
+    // A dangling comma, colon, semicolon or dash is not a sentence boundary
+    // for the synthesizer. Drop it and close the sentence instead.
+    line = line.replace(/[ \t,;:—–]+$/u, '')
+    line = line.replace(/[ \t]+-$/u, '')
+    if (line === '') continue
+    // A quote or bracket after `. ? !` belongs to the same sentence.
+    if (!/[.!?][»"”')\]]*$/u.test(line)) line += '.'
+    lines.push(line)
+  }
+  return lines.join('\n')
+}
+
+/**
  * Join the ordinary text blocks of an assistant message.
  * @param {unknown} message - assistant message object from the Session log.
  * @returns {string} raw Markdown text, excluding reasoning/tool/image blocks.
@@ -515,6 +573,12 @@ export function buildSpeechPreparationRequest(sourceText, stressMode = 'auto') {
     'Передай в устном тексте всё содержание исходного ответа: каждый абзац, каждый пункт списка, все числа, имена, даты, условия, примеры и выводы.',
     'Не сокращай и не опускай подробности, даже если ответ длинный. Меняй только форму изложения: оформляй мысли связной речью, перечисляй пункты словами, не зачитывая маркеры.',
     'Пиши так, как естественно звучит речь: полными предложениями, без списков, таблиц, кода, ссылок, URL, сносок, эмодзи и разметки.',
+    'Пиши с литературной, правильной пунктуацией: ставь запятые в придаточных предложениях, вводных словах, обращениях, перечислениях и обособленных оборотах; тире — между подлежащим и сказуемым или частями предложения; двоеточие — перед перечислением или пояснением.',
+    'Каждое предложение завершай точкой, вопросительным или восклицательным знаком. Не оставляй в конце предложения, абзаца или пункта запятую, двоеточие, точку с запятой или тире.',
+    'Пиши короткими законченными предложениями: одна мысль — одно предложение, обычно не длиннее двенадцати–восемнадцати слов. Длинные периоды исходного ответа дели на несколько отдельных предложений. Не склеивай несколько пунктов списка в одно предложение через запятые.',
+    'Не используй многоточие, скобки, квадратные и фигурные скобки, косую черту, вертикальную черту, звёздочки, подчёркивания, решётку, маркеры списков и другие символы Markdown. Кавычки используй только для прямой цитаты или названия, а где можно — перестрой фразу без них.',
+    'Знаки препинания ставь вплотную к предыдущему слову, а после них — ровно один пробел. Не разделяй точкой части одного числа: десятичные дроби пиши через запятую («1,5») или словами, версии и даты — словами либо без лишних точек.',
+    'Каждый абзац отделяй одним переносом строки и заканчивай его законченным предложением с точкой, вопросительным или восклицательным знаком. Перед ответом мысленно перечитай текст и исправь пропущенные или лишние знаки препинания.',
     'Смысл любых сведений в коде, таблице или ссылке обязательно передай словами; не зачитывай синтаксис и адреса.',
     'Не начинай со слов «Вот текст» и не упоминай процесс подготовки.',
     'Если полезного содержания для устного чтения нет, верни пустую строку.',
@@ -674,13 +738,14 @@ export async function prepareSpeechForSynthesis(ctx, config, sourceText, session
   const raw = parts.length > 0 ? parts.join('') : [...blockTexts.values()].join('')
   // Even the prepared answer is stripped of any markup, code, links or active
   // containers before it can become the synthesizer's `tts_text`.
-  const prepared = normalizeSpeechStress(speechText(raw))
+  const prepared = normalizeSpeechStress(normalizeSpeechPunctuation(speechText(raw)))
   if (prepared.length === 0) throw new Error('модель не вернула текст для озвучки')
   return prepared
 }
 
 /**
- * Browser-safe metadata for a final answer. The synthesized text never goes to the page.
+ * Browser-safe metadata for a final answer. SSE and `/play` carry metadata
+ * only; the prepared text is returned solely by the explicit viewer route.
  * @param {NonNullable<ReturnType<typeof finalCandidateOf>>} candidate - selected final answer.
  * @returns {{seq: number, turn: number, step: number, messageId: string, chars: number}} metadata.
  */
@@ -1308,7 +1373,58 @@ export function apply(ctx, config) {
     }
   })
 
+  /**
+   * Return the exact prepared text on an explicit viewer request. This is the
+   * same cached string that `/play` hands to CosyVoice, including its stress
+   * marks; neither SSE metadata nor `/play` responses carry it. Only the
+   * current, fully prepared answer is readable, and only by this local,
+   * same-origin page. The response is never cached.
+   */
+  const speechTextRoute = wrap(async (request, response) => {
+    if (!guard(request, response)) return
+    if ((request.method ?? 'GET') !== 'GET') {
+      writeJson(response, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', message: 'Используйте GET.' })
+      return
+    }
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    const sessionId = url.searchParams.get('sessionId') ?? ''
+    const rawSeq = url.searchParams.get('seq') ?? ''
+    if (!isSessionId(sessionId)) {
+      writeJson(response, 400, { ok: false, code: 'BAD_SESSION', message: 'Некорректный идентификатор сессии.' })
+      return
+    }
+    if (!/^(0|[1-9]\d*)$/.test(rawSeq) || !Number.isSafeInteger(Number(rawSeq))) {
+      writeJson(response, 400, { ok: false, code: 'BAD_QUERY', message: 'Ожидались sessionId и seq в строке запроса.' })
+      return
+    }
+    const seq = Number(rawSeq)
+    let events
+    try {
+      events = await readSessionEvents(ctx, sessionId)
+    } catch (error) {
+      throw new VoiceError('SESSION_READ_FAILED', `Не удалось прочитать журнал сессии: ${error instanceof Error ? error.message : String(error)}`, 500)
+    }
+    const candidate = findLatestFinal(events)
+    if (candidate === null) {
+      throw new VoiceError('NO_SPEECH_TEXT', 'В завершённых ответах этой сессии пока нет текста, из которого можно подготовить озвучку.', 422)
+    }
+    if (candidate.seq !== seq) {
+      throw new VoiceError('STALE_MESSAGE', 'Этот ответ уже не последний; текст для озвучки относится к другому ответу.', 409)
+    }
+    const prepared = states.get(sessionId)?.prepared ?? null
+    if (prepared === null || prepared.seq !== seq) {
+      throw new VoiceError('SPEECH_NOT_READY', 'Подготовленный для синтеза текст ещё не готов или устарел.', 409)
+    }
+    writeJson(response, 200, {
+      ok: true,
+      seq: prepared.seq,
+      chars: prepared.chars,
+      text: prepared.text,
+    })
+  })
+
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: EVENTS_PATH, handler: eventsRoute }), 'voice-dialog: events route')
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PREPARE_PATH, handler: prepareRoute }), 'voice-dialog: prepare route')
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: PLAY_PATH, handler: playRoute }), 'voice-dialog: play route')
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: SPEECH_TEXT_PATH, handler: speechTextRoute }), 'voice-dialog: speech text route')
 }

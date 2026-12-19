@@ -13,6 +13,7 @@ import {
   findFinalForTurn,
   findLatestFinal,
   normalizeConfig,
+  normalizeSpeechPunctuation,
   normalizeSpeechStress,
   prepareSpeechForSynthesis,
   resolveSpeechRoute,
@@ -67,6 +68,47 @@ test('normalizes common Russian stress spellings to vowel plus U+0301', () => {
   assert.equal(normalizeSpeechStress('сло\u0301\u0301во, с\u0301лово, ё\u0301лка'), 'сло\u0301во, слово, ёлка')
   assert.equal(normalizeSpeechStress('два+один, 2+один, C++ и cafe\u0301'), 'два+один, 2+один, C++ и cafe\u0301')
   assert.equal(normalizeSpeechStress('сло\u0301во'), 'сло\u0301во')
+})
+
+test('normalizes punctuation of prepared speech text without touching words or stress marks', () => {
+  assert.equal(
+    normalizeSpeechPunctuation('Привет , мир !Как дела?Всё хорошо...Правда… Да.'),
+    'Привет, мир! Как дела? Всё хорошо. Правда. Да.',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Это первое предложение.Второе предложение! Третье?'),
+    'Это первое предложение. Второе предложение! Третье?',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Цена 1.5 рубля, версия 2.0.1 и дата 03.05.2026.'),
+    'Цена 1,5 рубля, версия 2.0.1 и дата 03.05.2026.',
+    'decimal dots become Russian decimal commas; versions and dates keep their dots',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Он сказал: «Привет!» И ушёл. «Как дела?» — спросил он.'),
+    'Он сказал: «Привет!» И ушёл. «Как дела?» — спросил он.',
+    'spacing around closing quotes stays correct',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Первый пункт\nВторой пункт,\nТретий пункт:'),
+    'Первый пункт.\nВторой пункт.\nТретий пункт.',
+    'each line ends with a sentence boundary for the synthesizer',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Слова за\u0301мок и замо\u0301к, Москва\u0301.'),
+    'Слова за\u0301мок и замо\u0301к, Москва\u0301.',
+    'combining stress marks and commas stay intact',
+  )
+  assert.equal(
+    normalizeSpeechPunctuation('Число 12:30, сайт example.com, сокращение т.е. осталось.'),
+    'Число 12:30, сайт example.com, сокращение т.е. осталось.',
+    'times, domains and abbreviations are not split by the spacing rules',
+  )
+  assert.equal(normalizeSpeechPunctuation('Что?! Да!!! Нет??'), 'Что? Да! Нет?')
+  assert.equal(normalizeSpeechPunctuation('Пробел перед точкой . И после запятой,слово.'), 'Пробел перед точкой. И после запятой, слово.')
+  assert.equal(normalizeSpeechPunctuation('Точка с запятой;следующее предложение'), 'Точка с запятой; следующее предложение.')
+  assert.equal(normalizeSpeechPunctuation(''), '')
+  assert.equal(normalizeSpeechPunctuation(null), '')
 })
 
 test('drops fenced code, inline code, link destinations and bare URLs', () => {
@@ -248,6 +290,12 @@ test('builds a dedicated speech-preparation prompt and resolves the session mode
   assert.match(request.system, /Передай в устном тексте всё содержание/, 'the spoken text must cover the complete answer')
   assert.match(request.system, /Не сокращай и не опускай/i, 'the model must not be allowed to leave out secondary details')
   assert.doesNotMatch(request.system, /опусти второстепенные|перескажи главное/i, 'the preparation request must not ask for a summary')
+  assert.match(request.system, /литературной, правильной пунктуацией/)
+  assert.match(request.system, /запятые в придаточных/)
+  assert.match(request.system, /Каждое предложение завершай точкой/)
+  assert.match(request.system, /короткими законченными предложениями/)
+  assert.match(request.system, /Не используй многоточие/)
+  assert.match(request.system, /десятичные дроби пиши через запятую/)
   assert.match(request.system, /U\+0301/)
   assert.match(request.system, /за\u0301мок/)
   assert.match(request.system, /замо\u0301к/)
@@ -382,6 +430,24 @@ await asyncTest('normalizes stress marks in the prepared text and passes the con
   assert.equal(prepared, 'В за\u0301мке стоял замо\u0301к.')
   assert.match(streamSeen.system, /в каждом многосложном русском слове/)
   assert.match(streamSeen.system, /U\+0301/)
+})
+
+await asyncTest('normalizes punctuation after cleaning and before caching the prepared text', async () => {
+  const ctx = {
+    get(name) {
+      if (name !== 'llm') return undefined
+      return {
+        stream() {
+          return (async function* () {
+            yield { type: 'text-delta', text: 'В за\u0301мке стоял замо\u0301к...Цена 1.5 рубля , версия 2.0.1.' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+  }
+  const prepared = await prepareSpeechForSynthesis(ctx, normalizeConfig({ provider: 'p', model: 'm' }), 'Замок.', 's1', new AbortController().signal)
+  assert.equal(prepared, 'В за\u0301мке стоял замо\u0301к. Цена 1,5 рубля, версия 2.0.1.')
 })
 
 await asyncTest('rejects truncated, unfinished, failed, empty and markup-only preparations without a raw fallback', async () => {
@@ -576,6 +642,12 @@ await asyncTest('client source registers both slots, the private API and the Web
   assert.equal(source.includes('TTS_SHORT_AUDIO'), true)
   assert.equal(source.includes('MAX_PLAY_ATTEMPTS'), false)
   assert.equal(source.includes('@deepseek-ai/dsh-client-ui-primitives'), false)
+  assert.equal(source.includes('useDocumentPortal'), true)
+  assert.equal(source.includes('/speech-text'), true)
+  assert.equal(source.includes('data-dsh-voice-text-dialog'), true)
+  assert.equal(source.includes('React.useLayoutEffect'), true)
+  assert.equal(source.includes('data-dsh-voice-text-copy-status'), true)
+  assert.equal(source.includes('flex: 0 0 auto'), true)
 })
 
 if (process.argv.includes('--live')) {

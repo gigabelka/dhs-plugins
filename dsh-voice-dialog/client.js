@@ -8,6 +8,8 @@
  * and only its fully arrived `speech-ready` event starts CosyVoice synthesis.
  * The original answer is never the synthesized text. Nothing is synthesized
  * from partial streams, tool output, reasoning blocks or aborted turns.
+ * On demand, a separate document-portaled window shows the exact prepared text
+ * with stressed vowels highlighted and copies the original string unchanged.
  *
  * @module @local/dsh-voice-dialog/client
  */
@@ -19,6 +21,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'voiceDialog'
     const API_BASE = '/api/dsh-voice-dialog'
+    const SPEECH_TEXT_PATH = `${API_BASE}/speech-text`
     const START_BUFFER_SECONDS = 2.5
     const SMOOTH_START_BUFFER_SECONDS = 5
     const MAX_BUFFER_SECONDS = 10
@@ -83,7 +86,21 @@ window.__ModuleLoader__.load({
       errTtsTimeout: 'The speech service did not start in time.',
       errEventsUnavailable: 'Could not connect to the session event stream.',
       errPlayFailed: 'Could not start reading aloud.',
+      errTextViewFailed: 'Could not load the text prepared for synthesis.',
       errGeneric: 'Could not read the answer aloud.',
+      textOpen: 'Synthesizer text',
+      textOpenLabel: 'Show the exact text sent to the speech synthesizer',
+      textWindowTitle: 'Text for synthesis',
+      textWindowDescription: 'This exact text is sent to CosyVoice. Stress marks are already part of it.',
+      textLoading: 'Loading the text…',
+      textPreparing: 'Preparing text for the new answer…',
+      textStats: 'Characters: {chars} · stress marks: {marks}',
+      textLegend: 'Stressed vowels are highlighted. Stress is written as a vowel followed by U+0301: за\u0301мок, замо\u0301к.',
+      textCopy: 'Copy text',
+      textCopied: 'Copied',
+      textCopyFailed: 'Could not copy',
+      textCloseLabel: 'Close the synthesis text window',
+      textRetry: 'Try again',
     }
 
     const ru = {
@@ -128,7 +145,21 @@ window.__ModuleLoader__.load({
       errTtsTimeout: 'Сервис озвучки не запустился вовремя.',
       errEventsUnavailable: 'Не удалось подключиться к потоку событий сессии.',
       errPlayFailed: 'Не удалось начать озвучивание.',
+      errTextViewFailed: 'Не удалось загрузить подготовленный для синтеза текст.',
       errGeneric: 'Не удалось озвучить ответ.',
+      textOpen: 'Текст для синтеза',
+      textOpenLabel: 'Показать точный текст, который получает синтезатор речи',
+      textWindowTitle: 'Текст для синтеза',
+      textWindowDescription: 'Именно этот текст отправляется в CosyVoice. Знаки ударения уже включены в него.',
+      textLoading: 'Загружаю текст…',
+      textPreparing: 'Готовлю текст для нового ответа…',
+      textStats: 'Символов: {chars} · знаков ударения: {marks}',
+      textLegend: 'Ударная гласная подсвечена. Ударение записано знаком U+0301 сразу после гласной: за\u0301мок, замо\u0301к.',
+      textCopy: 'Копировать текст',
+      textCopied: 'Скопировано',
+      textCopyFailed: 'Не удалось скопировать',
+      textCloseLabel: 'Закрыть окно текста для синтеза',
+      textRetry: 'Повторить',
     }
 
     const zh = {
@@ -173,7 +204,21 @@ window.__ModuleLoader__.load({
       errTtsTimeout: '语音服务未能及时启动。',
       errEventsUnavailable: '无法连接会话事件流。',
       errPlayFailed: '无法开始朗读。',
+      errTextViewFailed: '无法加载为语音合成准备的文本。',
       errGeneric: '无法朗读这条回复。',
+      textOpen: '合成文本',
+      textOpenLabel: '显示发送给语音合成器的准确文本',
+      textWindowTitle: '用于合成的文本',
+      textWindowDescription: '发送给 CosyVoice 的就是这份文本，其中已包含重音标记。',
+      textLoading: '正在加载文本…',
+      textPreparing: '正在为新回复准备文本…',
+      textStats: '字符数：{chars} · 重音标记：{marks}',
+      textLegend: '重读元音已高亮。重音写作元音后跟 U+0301：за\u0301мок, замо\u0301к。',
+      textCopy: '复制文本',
+      textCopied: '已复制',
+      textCopyFailed: '复制失败',
+      textCloseLabel: '关闭合成文本窗口',
+      textRetry: '重试',
     }
 
     const ERROR_KEYS = {
@@ -193,6 +238,7 @@ window.__ModuleLoader__.load({
       TTS_TIMEOUT: 'errTtsTimeout',
       EVENTS_UNAVAILABLE: 'errEventsUnavailable',
       PLAY_FAILED: 'errPlayFailed',
+      SPEECH_TEXT_FAILED: 'errTextViewFailed',
     }
 
     /** Only genuinely external server/stream diagnostics are appended to localized copy. */
@@ -222,6 +268,20 @@ window.__ModuleLoader__.load({
       const [value, setValue] = React.useState(controller.getSnapshot)
       React.useEffect(() => controller.subscribe(() => setValue(controller.getSnapshot())), [controller])
       return value
+    }
+
+    /** Fresh viewer state: no prepared text is retained while the window is closed. */
+    function closedTextView() {
+      return { open: false, seq: null, status: 'closed', text: '', chars: 0, marks: 0, errorCode: '', detail: '' }
+    }
+
+    /** Count explicit combining acute accents (U+0301) in the synthesized text. */
+    function countStressMarks(text) {
+      let count = 0
+      for (let index = 0; index < text.length; index += 1) {
+        if (text[index] === '\u0301') count += 1
+      }
+      return count
     }
 
     /**
@@ -260,9 +320,11 @@ window.__ModuleLoader__.load({
         enabled: false,
         phase: 'off',
         playbackSeq: null,
+        preparedSeq: null,
         errorCode: '',
         notice: null,
         progress: null,
+        textView: closedTextView(),
       }
       const listeners = new Set()
       let activation = 0
@@ -276,6 +338,8 @@ window.__ModuleLoader__.load({
       let currentStream = null
       let eventsTimer = null
       let eventsDown = false
+      /** Ignores stale viewer responses after close, reload, or a newer answer. */
+      let textRequest = 0
       /** Auto start-buffer target, adapted from real underruns like the server's player. */
       let preferredBufferSeconds = readStoredBufferSeconds()
       let cleanSessions = readStoredCleanSessions()
@@ -372,13 +436,22 @@ window.__ModuleLoader__.load({
         currentStream = null
         // The Host lost the prepared text (for example after a plugin reload).
         // An explicit retry must prepare it again instead of asking for TTS.
-        if (code === 'SPEECH_NOT_READY') lastPlayedSeq = 0
+        let textView = state.textView
+        if (code === 'SPEECH_NOT_READY') {
+          lastPlayedSeq = 0
+          textRequest += 1
+          textView = state.textView.open
+            ? { ...closedTextView(), open: true, status: 'error', errorCode: code, detail: typeof detail === 'string' ? detail : '' }
+            : closedTextView()
+        }
         emit({
           phase: 'error',
           playbackSeq: null,
+          preparedSeq: code === 'SPEECH_NOT_READY' ? null : state.preparedSeq,
           errorCode: code,
           notice: { kind: 'error', code, detail: typeof detail === 'string' ? detail : '' },
           progress: null,
+          textView,
         })
       }
 
@@ -390,12 +463,18 @@ window.__ModuleLoader__.load({
         if (actId !== activation || state.sessionId !== sessionId || !state.enabled) return
         if (state.phase !== 'preparing' || state.playbackSeq !== seq) return
         const errorCode = typeof code === 'string' && code.length > 0 ? code : 'SPEECH_PREPARE_FAILED'
+        textRequest += 1
+        const textView = state.textView.open
+          ? { ...closedTextView(), open: true, status: 'error', errorCode, detail: '' }
+          : closedTextView()
         emit({
           phase: 'error',
           playbackSeq: null,
+          preparedSeq: null,
           errorCode,
           notice: { kind: 'error', code: errorCode, detail: '' },
           progress: null,
+          textView,
         })
       }
 
@@ -1136,6 +1215,75 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * Fetch the exact text for the open viewer. Only `speech-ready` makes a
+       * seq eligible. Responses that arrive after the window closed, a reload
+       * started, or a newer answer superseded the text are discarded.
+       */
+      const loadSpeechText = async (actId, sessionId, seq) => {
+        if (actId !== activation || !state.enabled || state.sessionId !== sessionId || state.preparedSeq !== seq) return
+        const requestId = ++textRequest
+        emit({ textView: { ...closedTextView(), open: true, seq, status: 'loading' } })
+        let response
+        try {
+          response = await fetch(`${SPEECH_TEXT_PATH}?sessionId=${encodeURIComponent(sessionId)}&seq=${encodeURIComponent(String(seq))}`, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+        } catch {
+          if (requestId !== textRequest || actId !== activation || state.preparedSeq !== seq || !state.textView.open) return
+          emit({ textView: { ...state.textView, seq, status: 'error', errorCode: 'SPEECH_TEXT_FAILED', detail: '' } })
+          return
+        }
+        let payload = null
+        try { payload = await response.json() } catch { payload = null }
+        if (requestId !== textRequest || actId !== activation || !state.enabled || state.sessionId !== sessionId
+          || state.preparedSeq !== seq || !state.textView.open) return
+        if (!response.ok || payload === null || payload.ok !== true || payload.seq !== seq || typeof payload.text !== 'string') {
+          const errorCode = payload !== null && typeof payload.code === 'string' ? payload.code : 'SPEECH_TEXT_FAILED'
+          const detail = payload !== null && typeof payload.detail === 'string' ? payload.detail : ''
+          emit({ textView: { ...state.textView, seq, status: 'error', errorCode, detail } })
+          return
+        }
+        emit({
+          textView: {
+            ...state.textView,
+            seq,
+            status: 'ready',
+            text: payload.text,
+            chars: payload.text.length,
+            marks: countStressMarks(payload.text),
+            errorCode: '',
+            detail: '',
+          },
+        })
+      }
+
+      /** Open the separate text window for the current, fully prepared answer. */
+      const openText = (sessionId) => {
+        if (!state.enabled || state.sessionId !== sessionId || state.textView.open) return
+        if (state.preparedSeq === null || state.preparedSeq !== lastHandledSeq) return
+        void loadSpeechText(activation, sessionId, state.preparedSeq)
+      }
+
+      /** Close the window and drop its text from the page. */
+      const closeText = () => {
+        textRequest += 1
+        emit({ textView: closedTextView() })
+      }
+
+      /** Reload the current text, or retry preparation if that is what failed. */
+      const retryText = (sessionId) => {
+        if (!state.enabled || state.sessionId !== sessionId || !state.textView.open) return
+        if (state.preparedSeq !== null && state.preparedSeq === lastHandledSeq) {
+          void loadSpeechText(activation, sessionId, state.preparedSeq)
+          return
+        }
+        if (state.phase === 'error') retry(sessionId)
+      }
+
+      /**
        * A newer completed final answer replaces both old audio and old spoken
        * text. Wait for the new auxiliary answer to arrive completely first.
        */
@@ -1143,7 +1291,18 @@ window.__ModuleLoader__.load({
         if (actId !== activation || !state.enabled || state.sessionId !== sessionId) return
         lastHandledSeq = Math.max(lastHandledSeq, seq)
         stopPlayback()
-        emit({ phase: 'preparing', playbackSeq: seq, errorCode: '', notice: null, progress: null })
+        textRequest += 1
+        emit({
+          phase: 'preparing',
+          playbackSeq: seq,
+          preparedSeq: null,
+          errorCode: '',
+          notice: null,
+          progress: null,
+          textView: state.textView.open
+            ? { ...closedTextView(), open: true, status: 'preparing' }
+            : closedTextView(),
+        })
         void requestPrepare(actId, sessionId, seq)
       }
 
@@ -1160,7 +1319,8 @@ window.__ModuleLoader__.load({
         lastPlayedSeq = message.seq
         stopPlayback()
         const playId = playback
-        emit({ phase: 'loading', playbackSeq: message.seq, errorCode: '', notice: null, progress: null })
+        emit({ phase: 'loading', playbackSeq: message.seq, preparedSeq: message.seq, errorCode: '', notice: null, progress: null })
+        if (state.textView.open) void loadSpeechText(actId, sessionId, message.seq)
         void attemptPlay(playId, actId, sessionId, message.seq)
       }
 
@@ -1245,24 +1405,26 @@ window.__ModuleLoader__.load({
       const enable = (sessionId) => {
         activation += 1
         const actId = activation
+        textRequest += 1
         closeEventSource()
         stopPlayback()
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId, enabled: true, phase: 'connecting', playbackSeq: null, errorCode: '', notice: null, progress: null })
+        emit({ sessionId, enabled: true, phase: 'connecting', playbackSeq: null, preparedSeq: null, errorCode: '', notice: null, progress: null, textView: closedTextView() })
         openEvents(sessionId, actId)
       }
 
       const disable = () => {
         activation += 1
+        textRequest += 1
         closeEventSource()
         stopPlayback()
         closeAudioContext()
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: state.sessionId, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
+        emit({ sessionId: state.sessionId, enabled: false, phase: 'off', playbackSeq: null, preparedSeq: null, errorCode: '', notice: null, progress: null, textView: closedTextView() })
       }
 
       const toggle = (sessionId) => {
@@ -1280,9 +1442,11 @@ window.__ModuleLoader__.load({
             enabled: false,
             phase: 'off',
             playbackSeq: null,
+            preparedSeq: null,
             errorCode: '',
             notice: { kind: 'error', code: 'AUDIO_UNAVAILABLE', detail: '' },
             progress: null,
+            textView: closedTextView(),
           })
           return
         }
@@ -1292,13 +1456,14 @@ window.__ModuleLoader__.load({
       const leave = (sessionId) => {
         if (state.sessionId !== sessionId) return
         activation += 1
+        textRequest += 1
         closeEventSource()
         stopPlayback()
         closeAudioContext()
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
+        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, preparedSeq: null, errorCode: '', notice: null, progress: null, textView: closedTextView() })
       }
 
       const dismissNotice = () => {
@@ -1315,7 +1480,18 @@ window.__ModuleLoader__.load({
         if (lastPlayedSeq < lastHandledSeq) {
           // Preparation failed before any synthesis request: retry only that
           // stage. There is still no raw-answer fallback.
-          emit({ phase: 'preparing', playbackSeq: lastHandledSeq, errorCode: '', notice: null, progress: null })
+          textRequest += 1
+          emit({
+            phase: 'preparing',
+            playbackSeq: lastHandledSeq,
+            preparedSeq: null,
+            errorCode: '',
+            notice: null,
+            progress: null,
+            textView: state.textView.open
+              ? { ...closedTextView(), open: true, seq: lastHandledSeq, status: 'preparing' }
+              : closedTextView(),
+          })
           void requestPrepare(activation, sessionId, lastHandledSeq)
           return
         }
@@ -1326,17 +1502,18 @@ window.__ModuleLoader__.load({
 
       const dispose = () => {
         activation += 1
+        textRequest += 1
         closeEventSource()
         stopPlayback()
         closeAudioContext()
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
+        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, preparedSeq: null, errorCode: '', notice: null, progress: null, textView: closedTextView() })
         listeners.clear()
       }
 
-      return { getSnapshot, subscribe, toggle, leave, dismissNotice, retry, dispose, togglePause, replay, seek }
+      return { getSnapshot, subscribe, toggle, leave, dismissNotice, retry, dispose, togglePause, replay, seek, openText, closeText, retryText }
     }
 
     /** Speaker glyph with two sound arcs, drawn like the composer microphone (18px, thin outline, currentColor). */
@@ -1653,6 +1830,232 @@ window.__ModuleLoader__.load({
 }
 .dsh-voice-notice-action:focus-visible,
 .dsh-voice-notice-close:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-voice-text-trigger {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-soft, none);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+}
+.dsh-voice-text-trigger svg { display: block; flex: none; width: 16px; height: 16px; }
+.dsh-voice-text-trigger:active { background: var(--dsw-alias-interactive-bg-active); }
+@media (hover: hover) {
+  .dsh-voice-text-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dsh-voice-text-trigger:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dsh-voice-text-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px;
+  overscroll-behavior: contain;
+}
+.dsh-voice-text-mask {
+  position: absolute;
+  inset: var(--dsh-frame-chrome-top, 0px) 0 0;
+  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.45));
+  backdrop-filter: var(--dsw-mask-blur, none);
+}
+.dsh-voice-text-dialog {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-panel, var(--dsw-radius-md));
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-overlay));
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent, var(--dsw-elevation-soft, none));
+}
+.dsh-voice-text-dialog:focus { outline: none; }
+.dsh-voice-text-header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 22px 24px 14px;
+}
+.dsh-voice-text-heading { flex: 1; min-width: 0; }
+.dsh-voice-text-title {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+.dsh-voice-text-description {
+  margin: 4px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.dsh-voice-text-close {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -4px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 20px;
+  line-height: 28px;
+}
+.dsh-voice-text-close:active { background: var(--dsw-alias-interactive-bg-active); }
+@media (hover: hover) {
+  .dsh-voice-text-close:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+}
+.dsh-voice-text-close:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-voice-text-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 0 24px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.dsh-voice-text-legend {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-overlay));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 19px;
+}
+.dsh-voice-text-legend-sample {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  margin-top: -1px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  line-height: 22px;
+}
+.dsh-voice-text-mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, transparent);
+  color: inherit;
+  font-weight: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.dsh-voice-text-paper {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-height: 96px;
+  padding: 18px 20px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-overlay));
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  line-height: 28px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+}
+.dsh-voice-text-paper:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dsh-voice-text-status {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 0 4px;
+}
+.dsh-voice-text-loading-text,
+.dsh-voice-text-error-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+}
+.dsh-voice-text-loading-text { color: var(--dsw-alias-label-secondary); }
+.dsh-voice-text-error-text { color: var(--dsw-alias-label-primary); }
+.dsh-voice-text-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px 20px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.dsh-voice-text-stats {
+  flex: 1;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.dsh-voice-text-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+}
+.dsh-voice-text-button:active { background: var(--dsw-alias-interactive-bg-active); }
+@media (hover: hover) {
+  .dsh-voice-text-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dsh-voice-text-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+@media (max-width: 560px) {
+  .dsh-voice-text-root { padding: 12px; }
+  .dsh-voice-text-header { padding: 16px 16px 10px; }
+  .dsh-voice-text-body { padding: 0 16px 12px; }
+  .dsh-voice-text-paper { padding: 14px; }
+  .dsh-voice-text-footer { flex-wrap: wrap; padding: 10px 16px 14px; }
+}
 `
 
     /**
@@ -1700,6 +2103,283 @@ window.__ModuleLoader__.load({
       }
       return h('svg', common,
         h('path', { d: 'M5 3.2 12.2 8 5 12.8V3.2Z', fill: 'currentColor', stroke: 'none' }))
+    }
+
+    /** Document glyph for opening the separate synthesis-text window. */
+    function TextGlyph() {
+      const common = {
+        viewBox: '0 0 16 16',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }
+      return h('svg', common,
+        h('path', { d: 'M3.5 2h6l3 3v9h-9V2Z' }),
+        h('path', { d: 'M9.5 2v3h3M5.5 8h5M5.5 10.5h5' }))
+    }
+
+    /**
+     * Render the exact text with only its stressed vowel clusters wrapped in
+     * spans. No characters are added, removed or reordered, so selection and
+     * the Copy action both yield the byte-for-byte synthesized string.
+     */
+    function renderStressMarkedText(text) {
+      const parts = []
+      let plain = ''
+      let key = 0
+      let index = 0
+      while (index < text.length) {
+        let end = index + 1
+        while (end < text.length && text[end] === '\u0301') end += 1
+        if (end > index + 1) {
+          if (plain !== '') {
+            parts.push(plain)
+            plain = ''
+          }
+          parts.push(h('span', {
+            key: `dsh-voice-stress-${key}`,
+            className: 'dsh-voice-text-mark',
+          }, text.slice(index, end)))
+          key += 1
+        } else {
+          plain += text[index]
+        }
+        index = end
+      }
+      if (plain !== '') parts.push(plain)
+      return parts
+    }
+
+    /**
+     * Separate, body-portaled window with the prepared synthesizer text. The
+     * mask blocks the page, Tab stays inside, Escape closes, and focus returns
+     * to the invoking control. The exact text is kept only in controller state
+     * while the window is open.
+     */
+    function SpeechTextViewer({ sessionId, controller, t, state, Portal }) {
+      const view = state.textView
+      const dialogRef = React.useRef(null)
+      const copyToken = React.useRef(0)
+      const viewRef = React.useRef(view)
+      viewRef.current = view
+      const [copyStatus, setCopyStatus] = React.useState('idle')
+      const titleId = 'dsh-voice-text-title'
+      const descriptionId = 'dsh-voice-text-description'
+
+      // Layout effects run before the browser paints and their cleanups run
+      // before React removes the dialog, so focus can be returned to the real
+      // opener instead of racing the DOM removal in a passive cleanup.
+      React.useLayoutEffect(() => {
+        const dialog = dialogRef.current
+        if (dialog === null) return undefined
+        const doc = dialog.ownerDocument
+        const previous = doc.activeElement
+        try { dialog.focus({ preventScroll: true }) } catch { try { dialog.focus() } catch { /* focus is optional */ } }
+        // Keep the rest of the application out of the accessibility and focus
+        // order while this modal owns the foreground. The portal wrapper is a
+        // direct body child and stays active.
+        const portalLayer = typeof dialog.closest === 'function' ? dialog.closest('[data-document-portal]') : null
+        const inertRecords = []
+        if (portalLayer !== null && portalLayer.parentElement === doc.body) {
+          for (const element of [...doc.body.children]) {
+            if (element === portalLayer || element.tagName === 'SCRIPT' || element.tagName === 'STYLE' || element.tagName === 'LINK') continue
+            inertRecords.push({ element, inert: element.inert === true, ariaHidden: element.getAttribute('aria-hidden') })
+            element.inert = true
+            element.setAttribute('aria-hidden', 'true')
+          }
+        }
+        // The mask has no scroll box of its own; stop wheel/touch scrolling
+        // from chaining into the document behind it.
+        const html = doc.documentElement
+        const body = doc.body
+        const previousHtmlOverflow = html !== null ? html.style.overflow : ''
+        const previousBodyOverflow = body !== null ? body.style.overflow : ''
+        if (html !== null) html.style.overflow = 'hidden'
+        if (body !== null) body.style.overflow = 'hidden'
+        const focusable = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]'
+        const onKeyDown = (event) => {
+          if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+          if (event.key === 'Escape' && !event.shiftKey) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) controller.closeText()
+            return
+          }
+          if (event.key !== 'Tab') return
+          const items = [...dialog.querySelectorAll(focusable)]
+            .filter((item) => !item.closest('[inert], [hidden]'))
+          const first = items[0] ?? dialog
+          const last = items[items.length - 1] ?? dialog
+          const active = doc.activeElement
+          const atEdge = event.shiftKey ? active === first : active === last
+          if (active === dialog || !dialog.contains(active) || atEdge) {
+            event.preventDefault()
+            const target = event.shiftKey ? last : first
+            try { target.focus() } catch { /* focus is optional */ }
+          }
+        }
+        doc.addEventListener('keydown', onKeyDown, true)
+        return () => {
+          doc.removeEventListener('keydown', onKeyDown, true)
+          copyToken.current += 1
+          for (const record of inertRecords.reverse()) {
+            record.element.inert = record.inert
+            if (record.ariaHidden === null) record.element.removeAttribute('aria-hidden')
+            else record.element.setAttribute('aria-hidden', record.ariaHidden)
+          }
+          if (html !== null) html.style.overflow = previousHtmlOverflow
+          if (body !== null) body.style.overflow = previousBodyOverflow
+          // The old trigger is replaced when a newer answer changes the
+          // prepared-text state. Prefer the current trigger in this Session;
+          // if voice mode was turned off, return focus to its speaker instead.
+          const snapshot = controller.getSnapshot()
+          let target = null
+          if (snapshot.sessionId === sessionId) {
+            target = doc.querySelector(snapshot.enabled ? '[data-dsh-voice-text-open]' : '[data-dsh-voice-trigger]')
+          }
+          if (target === null && previous !== null && previous.isConnected === true && !dialog.contains(previous)
+            && typeof previous.focus === 'function') target = previous
+          if (target !== null && target.isConnected === true && !dialog.contains(target) && typeof target.focus === 'function') {
+            try { target.focus({ preventScroll: true }) } catch { try { target.focus() } catch { /* the trigger may be gone */ } }
+          }
+        }
+      }, [controller, sessionId])
+
+      // A status change can remove the focused copy/retry button. Keep focus
+      // on the dialog in that case, while preserving a deliberate Tab target.
+      React.useLayoutEffect(() => {
+        const dialog = dialogRef.current
+        if (dialog === null) return
+        const doc = dialog.ownerDocument
+        if (!dialog.contains(doc.activeElement)) {
+          try { dialog.focus({ preventScroll: true }) } catch { try { dialog.focus() } catch { /* focus is optional */ } }
+        }
+      }, [view.seq, view.status])
+
+      // Copy feedback belongs to one particular rendered text. Any state or
+      // answer change invalidates an older clipboard promise and resets it.
+      React.useEffect(() => {
+        copyToken.current += 1
+        setCopyStatus('idle')
+      }, [view.seq, view.status])
+
+      React.useEffect(() => {
+        if (copyStatus !== 'copied' && copyStatus !== 'failed') return undefined
+        const timer = setTimeout(() => { setCopyStatus('idle') }, copyStatus === 'copied' ? 2500 : 4000)
+        return () => clearTimeout(timer)
+      }, [copyStatus])
+
+      const copyText = () => {
+        const token = ++copyToken.current
+        const seq = view.seq
+        const text = view.text
+        let clipboard
+        try { clipboard = window.navigator && window.navigator.clipboard } catch { clipboard = null }
+        if (clipboard === null || clipboard === undefined || typeof clipboard.writeText !== 'function') {
+          setCopyStatus('failed')
+          return
+        }
+        let pending
+        try { pending = clipboard.writeText(text) } catch { setCopyStatus('failed'); return }
+        const stillCurrent = () => copyToken.current === token && viewRef.current.seq === seq
+          && viewRef.current.status === 'ready' && viewRef.current.text === text
+        Promise.resolve(pending).then(
+          () => { if (stillCurrent()) setCopyStatus('copied') },
+          () => { if (stillCurrent()) setCopyStatus('failed') },
+        )
+      }
+
+      let content = null
+      let footer = null
+      if (view.status === 'ready') {
+        const stats = String(t('textStats'))
+          .split('{chars}').join(String(view.chars))
+          .split('{marks}').join(String(view.marks))
+        const copyLabel = copyStatus === 'copied'
+          ? t('textCopied')
+          : copyStatus === 'failed'
+            ? t('textCopyFailed')
+            : t('textCopy')
+        content = [
+          h('p', { key: 'legend', className: 'dsh-voice-text-legend' },
+            h('span', { className: 'dsh-voice-text-mark dsh-voice-text-legend-sample', 'aria-hidden': 'true' }, 'а\u0301'),
+            h('span', null, t('textLegend'))),
+          h('div', {
+            key: `paper-${view.seq}`,
+            className: 'dsh-voice-text-paper',
+            'data-dsh-voice-text-paper': '',
+            tabIndex: 0,
+          }, renderStressMarkedText(view.text)),
+        ]
+        footer = h('div', { className: 'dsh-voice-text-footer' },
+          h('span', { className: 'dsh-voice-text-stats', 'data-dsh-voice-text-stats': '' }, stats),
+          h('button', {
+            type: 'button',
+            className: 'dsh-voice-text-button',
+            'data-dsh-voice-text-copy': '',
+            onClick: copyText,
+          }, copyLabel),
+          h('span', {
+            className: 'dsh-voice-sr',
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-atomic': 'true',
+            'data-dsh-voice-text-copy-status': '',
+          }, copyStatus === 'copied' ? t('textCopied') : copyStatus === 'failed' ? t('textCopyFailed') : ''))
+      } else if (view.status === 'error') {
+        content = h('div', { className: 'dsh-voice-text-status', role: 'alert', 'data-dsh-voice-text-error': '' },
+          h('p', { className: 'dsh-voice-text-error-text' },
+            noticeText(t, { code: view.errorCode || 'SPEECH_TEXT_FAILED', detail: view.detail || '' })),
+          h('button', {
+            type: 'button',
+            className: 'dsh-voice-text-button',
+            'data-dsh-voice-text-retry': '',
+            onClick: () => controller.retryText(sessionId),
+          }, t('textRetry')))
+      } else {
+        content = h('div', { className: 'dsh-voice-text-status', role: 'status', 'data-dsh-voice-text-loading': '' },
+          h('p', { className: 'dsh-voice-text-loading-text' },
+            view.status === 'preparing' ? t('textPreparing') : t('textLoading')))
+      }
+
+      const dialog = h('div', { className: 'dsh-voice-text-root', role: 'presentation' },
+        h('div', {
+          className: 'dsh-voice-text-mask',
+          'aria-hidden': 'true',
+          onClick: () => controller.closeText(),
+        }),
+        h('div', {
+          ref: dialogRef,
+          tabIndex: -1,
+          className: 'dsh-voice-text-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': titleId,
+          'aria-describedby': descriptionId,
+          'data-dsh-voice-text-dialog': '',
+        },
+        h('div', { className: 'dsh-voice-text-header' },
+          h('div', { className: 'dsh-voice-text-heading' },
+            h('h2', { id: titleId, className: 'dsh-voice-text-title' }, t('textWindowTitle')),
+            h('p', { id: descriptionId, className: 'dsh-voice-text-description' }, t('textWindowDescription'))),
+          h('button', {
+            type: 'button',
+            className: 'dsh-voice-text-close',
+            'aria-label': t('textCloseLabel'),
+            title: t('textCloseLabel'),
+            'data-dsh-voice-text-close': '',
+            onClick: () => controller.closeText(),
+          }, '×')),
+        h('div', { className: 'dsh-voice-text-body' }, content),
+        footer))
+
+      return Portal === null || Portal === undefined ? dialog : h(Portal, null, dialog)
     }
 
     function formatPlaybackTime(value) {
@@ -1837,8 +2517,11 @@ window.__ModuleLoader__.load({
     }
 
     /** Playback controls and the failure notice above the composer; cleanup leaves the Session. */
-    function VoiceNotice({ sessionId, controller, t }) {
+    function VoiceNotice({ sessionId, controller, t, useDocumentPortal }) {
       const state = useVoiceState(controller)
+      // Host supplies this standard hook. It portals the dialog to the document
+      // body because the docked composer may contain transformed ancestors.
+      const DocumentPortal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : null
       React.useEffect(() => () => controller.leave(sessionId), [controller, sessionId])
       const active = state.enabled && state.sessionId === sessionId
       const notice = active && state.notice !== null && state.notice.kind === 'error'
@@ -1847,7 +2530,9 @@ window.__ModuleLoader__.load({
       const progress = active && state.progress !== null && state.progress.seq === state.playbackSeq
         ? state.progress
         : null
-      if (notice === null && progress === null) return null
+      const showTextView = active && state.preparedSeq !== null
+      const viewerOpen = active && state.textView.open
+      if (notice === null && progress === null && !showTextView && !viewerOpen) return null
       const canRetry = state.phase === 'error' && state.enabled
       return h('div', { className: 'dsh-voice-overlay', 'data-dsh-voice-overlay': '' },
         progress !== null
@@ -1859,6 +2544,17 @@ window.__ModuleLoader__.load({
             state,
             progress,
           })
+          : null,
+        showTextView
+          ? h('button', {
+            key: 'text-trigger',
+            type: 'button',
+            className: 'dsh-voice-text-trigger',
+            'data-dsh-voice-text-open': '',
+            'aria-haspopup': 'dialog',
+            title: t('textOpenLabel'),
+            onClick: () => controller.openText(sessionId),
+          }, h(TextGlyph), h('span', null, t('textOpen')))
           : null,
         notice !== null
           ? h('div', { key: 'notice', className: 'dsh-voice-notice', role: 'alert', 'data-dsh-voice-notice': '' },
@@ -1877,6 +2573,16 @@ window.__ModuleLoader__.load({
               title: t('dismiss'),
               onClick: () => controller.dismissNotice(),
             }, '×'))
+          : null,
+        viewerOpen
+          ? h(SpeechTextViewer, {
+            key: 'text-viewer',
+            sessionId,
+            controller,
+            t,
+            state,
+            Portal: DocumentPortal,
+          })
           : null)
     }
 

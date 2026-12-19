@@ -206,6 +206,11 @@ async function prepare(seq, headers = {}) {
   })
 }
 
+async function fetchSpeechText(seq, headers = {}) {
+  const query = seq === undefined ? '' : `&seq=${encodeURIComponent(seq)}`
+  return fetch(base + `/api/dsh-voice-dialog/speech-text?sessionId=${sessionId}${query}`, { headers })
+}
+
 async function waitFor(predicate, timeoutMs = 3000, label = 'condition') {
   const started = Date.now()
   while (!predicate()) {
@@ -266,6 +271,14 @@ try {
   const unprepared = await play(2)
   assert.equal(unprepared.status, 409)
   assert.equal((await unprepared.json()).code, 'SPEECH_NOT_READY')
+  const unpreparedText = await fetchSpeechText(2)
+  assert.equal(unpreparedText.status, 409)
+  assert.equal((await unpreparedText.json()).code, 'SPEECH_NOT_READY', 'the viewer cannot read text before preparation completes')
+  const missingSeq = await fetchSpeechText()
+  assert.equal(missingSeq.status, 400)
+  assert.equal((await missingSeq.json()).code, 'BAD_QUERY')
+  const postText = await fetch(base + `/api/dsh-voice-dialog/speech-text?sessionId=${sessionId}&seq=2`, { method: 'POST' })
+  assert.equal(postText.status, 405)
   assert.equal(llmStreams.length, 0, 'ready alone must not call the language model')
   console.log('ok play before preparation is refused with SPEECH_NOT_READY')
 
@@ -289,6 +302,9 @@ try {
   const partialPlay = await play(2)
   assert.equal(partialPlay.status, 409)
   assert.equal((await partialPlay.json()).code, 'SPEECH_NOT_READY')
+  const partialText = await fetchSpeechText(2)
+  assert.equal(partialText.status, 409)
+  assert.equal((await partialText.json()).code, 'SPEECH_NOT_READY', 'partial auxiliary output is never exposed to the viewer')
   const duplicatePrepare = await prepare(2)
   assert.equal(duplicatePrepare.status, 200)
   assert.equal((await duplicatePrepare.json()).state, 'preparing')
@@ -303,6 +319,22 @@ try {
   assert.equal(firstReady.chars, expectedPrepared[0].length)
   assert.equal(JSON.stringify(firstReady).includes('Добрый'), false, 'speech-ready carries metadata only')
   assert.equal(JSON.stringify(firstReady).includes(expectedPrepared[0]), false, 'the prepared text stays on the Host')
+
+  // Opening the viewer asks for the exact text explicitly. It is the same
+  // cached string handed to CosyVoice, not an SSE broadcast or a /play field.
+  const firstViewerResponse = await fetchSpeechText(2)
+  assert.equal(firstViewerResponse.status, 200)
+  assert.match(firstViewerResponse.headers.get('cache-control') ?? '', /no-store/)
+  const firstViewer = await firstViewerResponse.json()
+  assert.equal(firstViewer.ok, true)
+  assert.equal(firstViewer.seq, 2)
+  assert.equal(firstViewer.chars, expectedPrepared[0].length)
+  assert.equal(firstViewer.text, expectedPrepared[0], 'the viewer shows exactly the synthesized text')
+  assert.ok(firstViewer.text.includes('за\u0301мок') && firstViewer.text.includes('замо\u0301к'), 'the stress marks are visible in the returned text')
+  assert.equal(JSON.stringify(firstReady).includes(firstViewer.text), false, 'the viewer response is separate from SSE')
+  const crossOriginText = await fetchSpeechText(2, { origin: 'http://evil.example' })
+  assert.equal(crossOriginText.status, 403)
+  console.log('ok explicit speech-text request returns the exact prepared text; partial/stale/cross-origin access refused')
 
   const first = await playAndVerify(2, expectedPrepared[0])
   assert.equal(first.posted.at(-1).tts_text, expectedPrepared[0])
@@ -341,6 +373,9 @@ try {
   assert.equal(final.type, 'final')
   assert.equal(final.message.seq, 6)
   assert.equal(JSON.stringify(final).includes('Второй'), false)
+  const oldViewerAfterFinal = await fetchSpeechText(2)
+  assert.equal(oldViewerAfterFinal.status, 409)
+  assert.equal((await oldViewerAfterFinal.json()).code, 'STALE_MESSAGE', 'the viewer cannot return the previous answer as current')
   assert.equal(llmStreams.length, 1, 'final alone must not call the model or synthesize')
   const stillOldPlay = await play(6)
   assert.equal(stillOldPlay.status, 409)
@@ -359,6 +394,12 @@ try {
   assert.equal(secondReady.type, 'speech-ready')
   assert.equal(secondReady.seq, 6)
   assert.equal(JSON.stringify(secondReady).includes('Второй'), false)
+  const secondViewer = await fetchSpeechText(6)
+  assert.equal(secondViewer.status, 200)
+  const secondViewerPayload = await secondViewer.json()
+  assert.equal(secondViewerPayload.text, expectedPrepared[1])
+  assert.equal(secondViewerPayload.seq, 6)
+  assert.equal((await fetchSpeechText(2)).status, 409, 'the superseded viewer text is no longer served')
   const second = await playAndVerify(6, expectedPrepared[1])
   assert.equal(second.posted.at(-1).tts_text, expectedPrepared[1])
   assert.equal(second.posted.at(-1).tts_text.includes('Второй ответ.'), false, 'the raw final answer is never the synthesized text')

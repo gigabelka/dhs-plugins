@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-voice-dialog",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Adds a speaker beside the microphone: asks the current language model for a separate speech-ready spoken version of each completed final answer without omitting its content, then reads only that fully prepared plain text aloud through a local CosyVoice long-form streaming service. A compact player adds pause/resume, replay from the start and a seekable progress bar backed by in-memory audio cache.",
+  "description": "Adds a speaker beside the microphone: asks the current language model for a separate speech-ready spoken version of each completed final answer without omitting its content, then reads only that fully prepared plain text aloud through a local CosyVoice long-form streaming service. A compact player adds pause/resume, replay from the start and a seekable progress bar backed by in-memory audio cache. A separate Synthesizer text window on demand shows the exact text sent for synthesis, highlights stressed vowels and lets the user copy the original string including U+0301 marks.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
