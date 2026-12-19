@@ -36,6 +36,10 @@ window.__ModuleLoader__.load({
     const EVENTS_OPEN_TIMEOUT_MS = 12000
     const FIRST_AUDIO_TIMEOUT_MS = 90000
     const STREAM_STALL_TIMEOUT_MS = 60000
+    const PROGRESS_TICK_MS = 250
+    const DEFAULT_SECONDS_PER_CHAR = 0.07
+    const MIN_SECONDS_PER_CHAR = 0.02
+    const MAX_SECONDS_PER_CHAR = 0.3
 
     const en = {
       start: 'Read replies aloud',
@@ -49,6 +53,17 @@ window.__ModuleLoader__.load({
       loading: 'Starting speech synthesis',
       buffering: 'Buffering audio',
       playing: 'Reading the answer aloud',
+      paused: 'Reading paused',
+      finished: 'Finished reading',
+      pause: 'Pause reading',
+      resume: 'Resume reading',
+      replay: 'Replay from the beginning',
+      replayShort: 'Start over',
+      stopVoice: 'Turn off voice mode',
+      playerLabel: 'Speech playback controls',
+      seekLabel: 'Reading position',
+      elapsedTime: '{current} of {total}',
+      approximateDuration: 'Total duration is being estimated until synthesis finishes',
       stopHint: 'Click to stop.',
       dismiss: 'Dismiss',
       retry: 'Retry',
@@ -83,6 +98,17 @@ window.__ModuleLoader__.load({
       loading: 'Запускаю синтез речи',
       buffering: 'Буферизую аудио',
       playing: 'Читаю ответ вслух',
+      paused: 'Чтение на паузе',
+      finished: 'Чтение завершено',
+      pause: 'Поставить чтение на паузу',
+      resume: 'Продолжить чтение',
+      replay: 'Повторить текст с начала',
+      replayShort: 'С начала',
+      stopVoice: 'Выключить озвучку',
+      playerLabel: 'Управление озвучкой',
+      seekLabel: 'Позиция чтения',
+      elapsedTime: '{current} из {total}',
+      approximateDuration: 'Общая длительность уточняется до окончания синтеза',
       stopHint: 'Нажмите, чтобы остановить.',
       dismiss: 'Закрыть',
       retry: 'Повторить',
@@ -117,6 +143,17 @@ window.__ModuleLoader__.load({
       loading: '正在启动语音合成',
       buffering: '正在缓冲音频',
       playing: '正在朗读回复',
+      paused: '朗读已暂停',
+      finished: '朗读完成',
+      pause: '暂停朗读',
+      resume: '继续朗读',
+      replay: '从头重新朗读',
+      replayShort: '从头开始',
+      stopVoice: '关闭语音模式',
+      playerLabel: '朗读播放控制',
+      seekLabel: '朗读位置',
+      elapsedTime: '{current} / {total}',
+      approximateDuration: '合成结束前，总时长仍为估算值',
       stopHint: '点击停止。',
       dismiss: '关闭',
       retry: '重试',
@@ -168,6 +205,8 @@ window.__ModuleLoader__.load({
       loading: 'loading',
       buffering: 'buffering',
       playing: 'playing',
+      paused: 'paused',
+      finished: 'finished',
     }
 
     /**
@@ -223,6 +262,7 @@ window.__ModuleLoader__.load({
         playbackSeq: null,
         errorCode: '',
         notice: null,
+        progress: null,
       }
       const listeners = new Set()
       let activation = 0
@@ -305,6 +345,7 @@ window.__ModuleLoader__.load({
       }
 
       const stopPlayback = () => {
+        const resumeContext = state.phase === 'paused' && audioCtx !== null
         playback += 1
         if (playAbort !== null) {
           const controller = playAbort
@@ -315,6 +356,14 @@ window.__ModuleLoader__.load({
           const stream = currentStream
           currentStream = null
           try { stream.stop(true) } catch { /* already closed */ }
+        }
+        // Pause suspends the whole AudioContext. A newer answer may arrive
+        // while paused, so unlock the context again for the next stream.
+        if (resumeContext) {
+          try {
+            const resumed = audioCtx.resume()
+            if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+          } catch { /* the next stream reports a dead context */ }
         }
       }
 
@@ -329,6 +378,7 @@ window.__ModuleLoader__.load({
           playbackSeq: null,
           errorCode: code,
           notice: { kind: 'error', code, detail: typeof detail === 'string' ? detail : '' },
+          progress: null,
         })
       }
 
@@ -345,14 +395,48 @@ window.__ModuleLoader__.load({
           playbackSeq: null,
           errorCode,
           notice: { kind: 'error', code: errorCode, detail: '' },
+          progress: null,
         })
       }
 
+      /** Stop or resume audio without leaving voice mode. */
+      const togglePause = (sessionId) => {
+        if (state.sessionId !== sessionId || !state.enabled || currentStream === null) return
+        if (state.phase === 'paused') {
+          currentStream.resume()
+          return
+        }
+        if (state.phase === 'finished') {
+          currentStream.restart()
+          return
+        }
+        if (state.phase === 'playing' || state.phase === 'buffering' || state.phase === 'loading') {
+          currentStream.pause()
+        }
+      }
+
+      /** Play the current answer from its first sample. Uses the cached PCM. */
+      const replay = (sessionId) => {
+        if (state.sessionId !== sessionId || !state.enabled || currentStream === null) return
+        currentStream.restart()
+      }
+
+      /** Move the current answer's playback position in audio seconds. */
+      const seek = (sessionId, seconds) => {
+        if (state.sessionId !== sessionId || !state.enabled || currentStream === null) return
+        if (!Number.isFinite(Number(seconds))) return
+        currentStream.seek(Number(seconds))
+      }
+
       /**
-       * One PCM stream: buffer 2.5 s before the first start, schedule every
-       * buffer back to back, credit only audio whose source has actually ended,
-       * and re-buffer with an adaptive target after an underrun. A stream is
-       * never restarted behind the listener's back: the text is synthesized once.
+       * One PCM stream with a seekable in-memory timeline. Synthesis still
+       * streams directly from CosyVoice: playback starts as soon as the target
+       * start buffer is ready and keeps receiving while the listener reads.
+       * Every decoded chunk is retained for the lifetime of the current answer,
+       * so pause uses the AudioContext clock and replay/seek never request a
+       * second synthesis of the same prepared text. A forward seek beyond the
+       * received audio stays on the same stream and waits for synthesis to
+       * catch up with the chosen position.
        */
       const createStream = (playId, actId, sessionId, seq, details) => {
         const ctx = audioCtx
@@ -369,13 +453,18 @@ window.__ModuleLoader__.load({
           return null
         }
 
+        const chunks = []
         const sources = new Set()
         let pending = []
         let pendingSeconds = 0
-        let ended = false
+        let destroyed = false
+        let finishedPlayback = false
         let done = false
         let started = false
         let everStarted = false
+        let paused = false
+        let pausedReturnPhase = 'buffering'
+        let pausedAt = 0
         let startedAt = null
         let lastUnderrunAt = null
         let usedUnderrun = false
@@ -386,13 +475,22 @@ window.__ModuleLoader__.load({
           ? Number(details.sampleRate)
           : 24000
         let nextTime = 0
-        let creditSeconds = 0
+        let anchorTime = 0
+        let anchorPosition = 0
+        let scheduledUntil = 0
+        let creditTarget = 0
+        let creditSent = 0
         let totalDuration = 0
         let carry = new Uint8Array(0)
         let lastAudioAt = Date.now()
         let connectTimer
-        let watchdog
-        const stream = { stop }
+        let ticker
+        let segmentChars = 0
+        let segmentStartDuration = 0
+        let synthesizedChars = 0
+        let secondsPerChar = DEFAULT_SECONDS_PER_CHAR
+        let lastProgressKey = ''
+        const stream = { stop: destroy, pause, resume, seek, restart }
 
         const isCurrent = () => playback === playId && activation === actId
           && state.enabled && state.sessionId === sessionId
@@ -402,17 +500,83 @@ window.__ModuleLoader__.load({
           try { ws.send(JSON.stringify(payload)) } catch { /* the socket is closing */ }
         }
 
-        const flushCredit = () => {
-          if (creditSeconds > 0.0001) {
-            const seconds = creditSeconds
-            creditSeconds = 0
-            sendJson({ type: 'credit', seconds })
+        const estimateDuration = () => {
+          const chars = Number(details.chars)
+          let estimated = Number.isFinite(chars) && chars > 0 ? chars * DEFAULT_SECONDS_PER_CHAR : 0
+          if (synthesizedChars > 0) {
+            const remaining = Math.max(0, (Number.isFinite(chars) ? chars : synthesizedChars) - synthesizedChars)
+            estimated = totalDuration + remaining * secondsPerChar
           }
+          return Math.max(totalDuration, estimated, 0.1)
+        }
+
+        const progressDuration = () => done ? totalDuration : Math.max(totalDuration, estimateDuration())
+
+        const currentPosition = () => {
+          if (finishedPlayback) return totalDuration
+          if (!started) return anchorPosition
+          const pos = anchorPosition + (ctx.currentTime - anchorTime)
+          return Math.max(anchorPosition, Math.min(scheduledUntil, pos))
+        }
+
+        const progressSnapshot = () => {
+          const duration = Math.max(0, progressDuration())
+          const position = Math.max(0, Math.min(currentPosition(), duration))
+          return {
+            seq,
+            position,
+            duration,
+            buffered: Math.min(totalDuration, duration),
+            approximate: !done,
+          }
+        }
+
+        const progressKey = (progress) => [
+          Math.round(progress.position * 10),
+          Math.round(progress.duration * 10),
+          Math.round(progress.buffered * 10),
+          progress.approximate ? 1 : 0,
+        ].join('|')
+
+        function publishProgress(force) {
+          if (destroyed) return
+          const progress = progressSnapshot()
+          const key = progressKey(progress)
+          if (!force && key === lastProgressKey) return
+          lastProgressKey = key
+          emit({ progress })
+        }
+
+        function emitPhase(phase) {
+          if (destroyed) return
+          const progress = progressSnapshot()
+          lastProgressKey = progressKey(progress)
+          emit({
+            phase,
+            playbackSeq: seq,
+            errorCode: '',
+            notice: null,
+            progress,
+          })
+        }
+
+        const flushCredit = () => {
+          if (destroyed || finishedPlayback) return
+          const delta = creditTarget - creditSent
+          if (delta <= 0.0001) return
+          if (ws.readyState !== 1) return
+          creditSent = creditTarget
+          sendJson({ type: 'credit', seconds: delta })
+        }
+
+        const advanceCredit = (position) => {
+          const limit = done ? totalDuration : progressDuration()
+          const clamped = Math.max(0, Math.min(position, limit))
+          if (Number.isFinite(clamped) && clamped > creditTarget) creditTarget = clamped
         }
 
         const detachSocket = (close) => {
           if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined }
-          if (watchdog !== undefined) { clearInterval(watchdog); watchdog = undefined }
           ws.onopen = null
           ws.onmessage = null
           ws.onerror = null
@@ -428,16 +592,25 @@ window.__ModuleLoader__.load({
             try { node.stop() } catch { /* already stopped */ }
           }
           sources.clear()
-          pending = []
-          pendingSeconds = 0
         }
 
-        function stop(sendCancel) {
-          if (ended) return
-          ended = true
+        const stopTicker = () => {
+          if (ticker !== undefined) {
+            clearInterval(ticker)
+            ticker = undefined
+          }
+        }
+
+        function destroy(sendCancel) {
+          if (destroyed) return
+          destroyed = true
           if (sendCancel) sendJson({ type: 'cancel' })
           detachSocket(true)
+          stopTicker()
           stopSources()
+          pending = []
+          pendingSeconds = 0
+          chunks.length = 0
         }
 
         function settleBufferPolicy() {
@@ -460,59 +633,90 @@ window.__ModuleLoader__.load({
           }
         }
 
-        function finish() {
-          if (ended) return
-          if (!isCurrent()) { stop(true); return }
-          ended = true
+        function finishNatural() {
+          if (destroyed) return
+          if (!isCurrent()) { destroy(true); return }
+          if (!everStarted && totalDuration <= 0) {
+            fail('TTS_EMPTY_AUDIO', '')
+            return
+          }
+          advanceCredit(totalDuration)
           flushCredit()
+          finishedPlayback = true
+          started = false
+          paused = false
+          anchorPosition = totalDuration
+          scheduledUntil = totalDuration
+          pending = []
+          pendingSeconds = 0
           detachSocket(true)
-          stopSources()
-          if (currentStream === stream) currentStream = null
+          stopTicker()
           settleBufferPolicy()
+          const exactProgress = {
+            seq,
+            position: totalDuration,
+            duration: totalDuration,
+            buffered: totalDuration,
+            approximate: false,
+          }
+          lastProgressKey = progressKey(exactProgress)
           emit({
-            phase: 'waiting',
-            playbackSeq: null,
+            phase: 'finished',
+            playbackSeq: seq,
             errorCode: '',
             notice: eventsDown ? { kind: 'error', code: 'EVENTS_UNAVAILABLE', detail: '' } : null,
+            progress: exactProgress,
           })
         }
 
         function fail(code, detail) {
-          if (ended) return
-          ended = true
+          if (destroyed) return
+          destroyed = true
           detachSocket(true)
+          stopTicker()
           stopSources()
+          pending = []
+          pendingSeconds = 0
+          chunks.length = 0
           if (currentStream === stream) currentStream = null
           failPlayback(actId, sessionId, code, detail)
         }
 
-        function schedule(chunk) {
-          if (ended) return
+        function schedulePart(part) {
+          if (destroyed) return
           const node = ctx.createBufferSource()
-          node.buffer = chunk.buffer
+          node.buffer = part.buffer
           node.connect(ctx.destination)
-          const startAt = Math.max(nextTime, ctx.currentTime + 0.005)
-          nextTime = startAt + chunk.duration
+          let startAt = nextTime
+          const earliest = ctx.currentTime + 0.005
+          if (startAt < earliest) {
+            const gap = earliest - startAt
+            anchorTime += gap
+            startAt = earliest
+          }
+          const duration = Math.min(part.duration, Math.max(0, part.buffer.duration - part.offset))
           sources.add(node)
           node.onended = () => {
             sources.delete(node)
-            if (ended || !isCurrent()) return
-            creditSeconds += chunk.duration
-            if (creditSeconds >= FLUSH_CREDIT_SECONDS) flushCredit()
-            if (done && sources.size === 0 && pending.length === 0) finish()
+            if (destroyed || !isCurrent()) return
+            if (done && sources.size === 0 && pending.length === 0) finishNatural()
           }
           try {
-            node.start(startAt)
+            node.start(startAt, part.offset, duration)
           } catch (error) {
             sources.delete(node)
             fail('TTS_STREAM_ERROR', error instanceof Error ? error.message : '')
+            return
           }
+          nextTime = startAt + part.duration
+          scheduledUntil = part.end
         }
 
         function noteUnderrun() {
-          if (ended || !started || done) return
+          if (destroyed || !started || done || paused) return
           const now = ctx.currentTime
           started = false
+          anchorPosition = scheduledUntil
           usedUnderrun = true
           if (startedAt !== null && now - startedAt <= EARLY_UNDERRUN_SECONDS) earlyUnderrun = true
           if (lastUnderrunAt !== null && now - lastUnderrunAt <= EARLY_UNDERRUN_SECONDS) {
@@ -521,11 +725,13 @@ window.__ModuleLoader__.load({
           lastUnderrunAt = now
           nextShrinkAt = now + BUFFER_RECOVERY_SECONDS
           sendJson({ type: 'underrun' })
-          if (isCurrent()) emit({ phase: 'buffering', playbackSeq: seq, errorCode: '', notice: null })
+          advanceCredit(anchorPosition)
+          flushCredit()
+          emitPhase('buffering')
         }
 
         function checkStarvation() {
-          if (ended || !started || done) return false
+          if (destroyed || !started || done || paused) return false
           if (sources.size === 0 && ctx.currentTime >= nextTime - 0.005) {
             noteUnderrun()
             return true
@@ -534,29 +740,58 @@ window.__ModuleLoader__.load({
         }
 
         function maybeStart() {
-          if (ended || started) return
+          if (destroyed || started || paused || finishedPlayback) return
           if (pendingSeconds < targetBufferSeconds && !done) return
           if (pending.length === 0) {
             if (done) {
-              if (everStarted || totalDuration > 0) finish()
+              if (everStarted || totalDuration > 0) finishNatural()
               else fail('TTS_EMPTY_AUDIO', '')
             }
             return
           }
+          if (done && anchorPosition >= totalDuration - 0.0001) {
+            finishNatural()
+            return
+          }
+          if (ctx.state === 'suspended') {
+            try {
+              const resumed = ctx.resume()
+              if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+            } catch { /* scheduling below leaves the error to the source node */ }
+          }
           started = true
           everStarted = true
           if (startedAt === null) startedAt = ctx.currentTime
-          nextTime = Math.max(nextTime, ctx.currentTime + START_LEAD_SECONDS)
+          anchorTime = ctx.currentTime + START_LEAD_SECONDS
+          nextTime = anchorTime
+          scheduledUntil = anchorPosition
           const queued = pending
           pending = []
           pendingSeconds = 0
-          if (isCurrent()) emit({ phase: 'playing', playbackSeq: seq, errorCode: '', notice: null })
-          for (const chunk of queued) schedule(chunk)
-          if (done && sources.size === 0) finish()
+          emitPhase('playing')
+          for (const part of queued) {
+            schedulePart(part)
+            if (destroyed) return
+          }
+          if (done && sources.size === 0 && pending.length === 0) finishNatural()
+        }
+
+        function queuePartsFrom(position) {
+          pending = []
+          pendingSeconds = 0
+          for (const chunk of chunks) {
+            if (chunk.end <= position + 0.000001) continue
+            const start = Math.max(position, chunk.start)
+            const offset = Math.max(0, start - chunk.start)
+            const duration = chunk.end - start
+            if (duration <= 0.000001) continue
+            pending.push({ buffer: chunk.buffer, offset, duration, start, end: chunk.end })
+            pendingSeconds += duration
+          }
         }
 
         function enqueueAudio(data) {
-          if (ended) return
+          if (destroyed) return
           lastAudioAt = Date.now()
           let bytes
           if (data instanceof ArrayBuffer) bytes = new Uint8Array(data)
@@ -587,27 +822,183 @@ window.__ModuleLoader__.load({
           for (let index = 0; index < frames; index += 1) {
             channel[index] = view.getInt16(index * 2, true) / INT16_RANGE
           }
-          const chunk = { buffer, duration: frames / sampleRate }
-          totalDuration += chunk.duration
+          const duration = frames / sampleRate
+          const chunk = { buffer, duration, start: totalDuration, end: totalDuration + duration }
+          totalDuration = chunk.end
+          chunks.push(chunk)
           if (!started) {
-            pending.push(chunk)
-            pendingSeconds += chunk.duration
-            maybeStart()
+            const start = Math.max(anchorPosition, chunk.start)
+            if (chunk.end > start + 0.000001) {
+              const offset = start - chunk.start
+              pending.push({ buffer, offset, duration: chunk.end - start, start, end: chunk.end })
+              pendingSeconds += chunk.end - start
+              maybeStart()
+            }
           } else if (checkStarvation()) {
-            pending.push(chunk)
-            pendingSeconds += chunk.duration
+            pending.push({ buffer, offset: 0, duration, start: chunk.start, end: chunk.end })
+            pendingSeconds += duration
             maybeStart()
           } else {
-            schedule(chunk)
+            schedulePart({ buffer, offset: 0, duration, start: chunk.start, end: chunk.end })
           }
+          publishProgress(false)
+        }
+
+        function tick() {
+          if (destroyed || finishedPlayback) return
+          publishProgress(false)
+          if (paused) return
+          if (started) {
+            advanceCredit(currentPosition())
+            flushCredit()
+          }
+          if (!isCurrent()) return
+          const idleMs = Date.now() - lastAudioAt
+          if (!done && idleMs > (everStarted ? STREAM_STALL_TIMEOUT_MS : FIRST_AUDIO_TIMEOUT_MS)) {
+            fail('TTS_TIMEOUT', '')
+            return
+          }
+          if (started) {
+            if (checkStarvation()) return
+            if (nextShrinkAt > 0 && ctx.currentTime >= nextShrinkAt) {
+              if (targetBufferSeconds > START_BUFFER_SECONDS) {
+                targetBufferSeconds = Math.max(START_BUFFER_SECONDS, targetBufferSeconds - BUFFER_SHRINK_STEP_SECONDS)
+                nextShrinkAt = ctx.currentTime + BUFFER_SHRINK_SECONDS
+              } else {
+                nextShrinkAt = 0
+              }
+            }
+          }
+          flushCredit()
+        }
+
+        function startTicker() {
+          if (ticker !== undefined || destroyed) return
+          ticker = setInterval(tick, PROGRESS_TICK_MS)
+        }
+
+        function pause() {
+          if (destroyed || finishedPlayback || paused) return false
+          if (state.phase !== 'playing' && state.phase !== 'buffering' && state.phase !== 'loading') return false
+          paused = true
+          pausedReturnPhase = state.phase === 'playing' ? 'playing' : state.phase === 'loading' ? 'loading' : 'buffering'
+          pausedAt = Date.now()
+          advanceCredit(currentPosition())
+          flushCredit()
+          try {
+            const suspended = ctx.suspend()
+            if (suspended && typeof suspended.catch === 'function') suspended.catch(() => {})
+          } catch { /* the context may already be unavailable */ }
+          emitPhase('paused')
+          return true
+        }
+
+        function resume() {
+          if (destroyed || finishedPlayback || !paused) return false
+          paused = false
+          lastAudioAt += Math.max(0, Date.now() - pausedAt)
+          pausedAt = 0
+          try {
+            const resumed = ctx.resume()
+            if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+          } catch { /* scheduling and the watchdog will surface a dead context */ }
+          if (started) emitPhase('playing')
+          else {
+            maybeStart()
+            if (!destroyed && !started && !finishedPlayback) {
+              emitPhase(pausedReturnPhase === 'loading' && totalDuration === 0 ? 'loading' : 'buffering')
+            }
+          }
+          return true
+        }
+
+        function seek(raw) {
+          if (destroyed || !isCurrent()) return false
+          const requested = Number(raw)
+          if (!Number.isFinite(requested)) return false
+          const wasPaused = paused
+          advanceCredit(currentPosition())
+          flushCredit()
+          stopSources()
+          const duration = progressDuration()
+          let target = Math.max(0, Math.min(requested, duration))
+          if (done) target = Math.min(target, totalDuration)
+          anchorPosition = target
+          scheduledUntil = target
+          pending = []
+          pendingSeconds = 0
+          started = false
+          finishedPlayback = false
+          if (target > creditTarget) {
+            creditTarget = Math.max(creditTarget, Math.min(target, duration))
+          }
+          flushCredit()
+          if (done && target >= totalDuration - 0.0001) {
+            anchorPosition = totalDuration
+            finishedPlayback = true
+            paused = false
+            if (wasPaused) {
+              try {
+                const resumed = ctx.resume()
+                if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+              } catch { /* replay will surface an unusable context */ }
+            }
+            stopTicker()
+            const exactProgress = {
+              seq,
+              position: totalDuration,
+              duration: totalDuration,
+              buffered: totalDuration,
+              approximate: false,
+            }
+            lastProgressKey = progressKey(exactProgress)
+            emit({
+              phase: 'finished',
+              playbackSeq: seq,
+              errorCode: '',
+              notice: eventsDown ? { kind: 'error', code: 'EVENTS_UNAVAILABLE', detail: '' } : null,
+              progress: exactProgress,
+            })
+            return true
+          }
+          queuePartsFrom(target)
+          if (wasPaused) {
+            publishProgress(true)
+            return true
+          }
+          if (done) {
+            startTicker()
+            maybeStart()
+            return true
+          }
+          startTicker()
+          if (pendingSeconds >= targetBufferSeconds) maybeStart()
+          else emitPhase('buffering')
+          return true
+        }
+
+        function restart() {
+          if (destroyed || !isCurrent()) return false
+          if (paused) {
+            paused = false
+            lastAudioAt += Math.max(0, Date.now() - pausedAt)
+            pausedAt = 0
+            try {
+              const resumed = ctx.resume()
+              if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+            } catch { /* playback will report an unusable context */ }
+          }
+          finishedPlayback = false
+          return seek(0)
         }
 
         ws.onopen = () => {
-          if (ended || !isCurrent()) return
+          if (destroyed || !isCurrent()) return
+          flushCredit()
           // The server sends `started` immediately after the handshake.
         }
         ws.onmessage = (event) => {
-          if (ended || !isCurrent()) return
+          if (destroyed || !isCurrent()) return
           if (typeof event.data === 'string') {
             let message
             try { message = JSON.parse(event.data) } catch { return }
@@ -616,6 +1007,22 @@ window.__ModuleLoader__.load({
               if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined }
               const reported = Number(message.sample_rate)
               if (Number.isFinite(reported) && reported > 0) sampleRate = reported
+            } else if (type === 'segment') {
+              if (message.state === 'start') {
+                segmentChars = typeof message.text === 'string' ? message.text.length : 0
+                segmentStartDuration = totalDuration
+              } else if (message.state === 'end') {
+                const segmentAudio = totalDuration - segmentStartDuration
+                if (segmentChars > 0 && segmentAudio > 0) {
+                  const observed = segmentAudio / segmentChars
+                  if (Number.isFinite(observed)) {
+                    secondsPerChar = Math.min(MAX_SECONDS_PER_CHAR, Math.max(MIN_SECONDS_PER_CHAR, observed))
+                  }
+                  synthesizedChars += segmentChars
+                }
+                segmentChars = 0
+                publishProgress(false)
+              }
             } else if (type === 'done') {
               if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined }
               done = true
@@ -627,9 +1034,17 @@ window.__ModuleLoader__.load({
                 // Report it instead of silently "playing" near-silence; never
                 // restart automatically, because the text may already be audible.
                 fail('TTS_SHORT_AUDIO', '')
+              } else if (anchorPosition > totalDuration) {
+                anchorPosition = totalDuration
+                scheduledUntil = totalDuration
+                pending = []
+                pendingSeconds = 0
+                if (!paused) finishNatural()
               } else {
+                if (started && !paused) advanceCredit(currentPosition())
                 maybeStart()
-                if (started && sources.size === 0 && pending.length === 0) finish()
+                if (!paused && started && sources.size === 0 && pending.length === 0) finishNatural()
+                publishProgress(true)
               }
             } else if (type === 'error') {
               fail('TTS_STREAM_ERROR', typeof message.message === 'string' ? message.message : '')
@@ -641,38 +1056,18 @@ window.__ModuleLoader__.load({
           enqueueAudio(event.data)
         }
         ws.onerror = () => {
-          if (!ended) fail('TTS_STREAM_ERROR', '')
+          if (!destroyed) fail('TTS_STREAM_ERROR', '')
         }
         ws.onclose = () => {
-          if (ended) return
+          if (destroyed) return
           if (!done) fail('TTS_STREAM_ERROR', '')
         }
 
         connectTimer = setTimeout(() => {
-          if (!ended && !started) fail('TTS_TIMEOUT', '')
+          if (!destroyed && !started) fail('TTS_TIMEOUT', '')
         }, WS_STARTED_TIMEOUT_MS)
-        watchdog = setInterval(() => {
-          if (ended) return
-          if (!isCurrent()) return
-          const idleMs = Date.now() - lastAudioAt
-          if (!done && idleMs > (everStarted ? STREAM_STALL_TIMEOUT_MS : FIRST_AUDIO_TIMEOUT_MS)) {
-            fail('TTS_TIMEOUT', '')
-            return
-          }
-          if (started && checkStarvation()) {
-            flushCredit()
-            return
-          }
-          if (started && nextShrinkAt > 0 && ctx.currentTime >= nextShrinkAt) {
-            if (targetBufferSeconds > START_BUFFER_SECONDS) {
-              targetBufferSeconds = Math.max(START_BUFFER_SECONDS, targetBufferSeconds - BUFFER_SHRINK_STEP_SECONDS)
-              nextShrinkAt = ctx.currentTime + BUFFER_SHRINK_SECONDS
-            } else {
-              nextShrinkAt = 0
-            }
-          }
-          flushCredit()
-        }, 250)
+        startTicker()
+        publishProgress(true)
 
         return stream
       }
@@ -748,7 +1143,7 @@ window.__ModuleLoader__.load({
         if (actId !== activation || !state.enabled || state.sessionId !== sessionId) return
         lastHandledSeq = Math.max(lastHandledSeq, seq)
         stopPlayback()
-        emit({ phase: 'preparing', playbackSeq: seq, errorCode: '', notice: null })
+        emit({ phase: 'preparing', playbackSeq: seq, errorCode: '', notice: null, progress: null })
         void requestPrepare(actId, sessionId, seq)
       }
 
@@ -765,7 +1160,7 @@ window.__ModuleLoader__.load({
         lastPlayedSeq = message.seq
         stopPlayback()
         const playId = playback
-        emit({ phase: 'loading', playbackSeq: message.seq, errorCode: '', notice: null })
+        emit({ phase: 'loading', playbackSeq: message.seq, errorCode: '', notice: null, progress: null })
         void attemptPlay(playId, actId, sessionId, message.seq)
       }
 
@@ -776,7 +1171,7 @@ window.__ModuleLoader__.load({
         try {
           events = new EventSource(`${API_BASE}/events?sessionId=${encodeURIComponent(sessionId)}`, { withCredentials: true })
         } catch {
-          emit({ phase: 'error', errorCode: 'EVENTS_UNAVAILABLE', notice: { kind: 'error', code: 'EVENTS_UNAVAILABLE', detail: '' } })
+          emit({ phase: 'error', errorCode: 'EVENTS_UNAVAILABLE', notice: { kind: 'error', code: 'EVENTS_UNAVAILABLE', detail: '' }, progress: null })
           return
         }
         source = events
@@ -841,7 +1236,7 @@ window.__ModuleLoader__.load({
           // active reading alive; the next `ready` replays only a newer answer.
           if (actId !== activation || !state.enabled) return
           eventsDown = true
-          if (state.phase === 'preparing' || state.phase === 'loading' || state.phase === 'buffering' || state.phase === 'playing' || state.phase === 'error') return
+          if (state.phase === 'preparing' || state.phase === 'loading' || state.phase === 'buffering' || state.phase === 'playing' || state.phase === 'paused' || state.phase === 'error') return
           if (state.notice !== null && state.notice.code === 'EVENTS_UNAVAILABLE') return
           emit({ notice: { kind: 'error', code: 'EVENTS_UNAVAILABLE', detail: '' } })
         }
@@ -855,7 +1250,7 @@ window.__ModuleLoader__.load({
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId, enabled: true, phase: 'connecting', playbackSeq: null, errorCode: '', notice: null })
+        emit({ sessionId, enabled: true, phase: 'connecting', playbackSeq: null, errorCode: '', notice: null, progress: null })
         openEvents(sessionId, actId)
       }
 
@@ -867,7 +1262,7 @@ window.__ModuleLoader__.load({
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: state.sessionId, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null })
+        emit({ sessionId: state.sessionId, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
       }
 
       const toggle = (sessionId) => {
@@ -887,6 +1282,7 @@ window.__ModuleLoader__.load({
             playbackSeq: null,
             errorCode: '',
             notice: { kind: 'error', code: 'AUDIO_UNAVAILABLE', detail: '' },
+            progress: null,
           })
           return
         }
@@ -902,7 +1298,7 @@ window.__ModuleLoader__.load({
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null })
+        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
       }
 
       const dismissNotice = () => {
@@ -919,12 +1315,12 @@ window.__ModuleLoader__.load({
         if (lastPlayedSeq < lastHandledSeq) {
           // Preparation failed before any synthesis request: retry only that
           // stage. There is still no raw-answer fallback.
-          emit({ phase: 'preparing', playbackSeq: lastHandledSeq, errorCode: '', notice: null })
+          emit({ phase: 'preparing', playbackSeq: lastHandledSeq, errorCode: '', notice: null, progress: null })
           void requestPrepare(activation, sessionId, lastHandledSeq)
           return
         }
         const playId = playback
-        emit({ phase: 'loading', playbackSeq: lastHandledSeq, errorCode: '', notice: null })
+        emit({ phase: 'loading', playbackSeq: lastHandledSeq, errorCode: '', notice: null, progress: null })
         void attemptPlay(playId, activation, sessionId, lastHandledSeq)
       }
 
@@ -936,11 +1332,11 @@ window.__ModuleLoader__.load({
         lastHandledSeq = 0
         lastPlayedSeq = 0
         eventsDown = false
-        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null })
+        emit({ sessionId: null, enabled: false, phase: 'off', playbackSeq: null, errorCode: '', notice: null, progress: null })
         listeners.clear()
       }
 
-      return { getSnapshot, subscribe, toggle, leave, dismissNotice, retry, dispose }
+      return { getSnapshot, subscribe, toggle, leave, dismissNotice, retry, dispose, togglePause, replay, seek }
     }
 
     /** Speaker glyph with two sound arcs, drawn like the composer microphone (18px, thin outline, currentColor). */
@@ -1011,6 +1407,8 @@ window.__ModuleLoader__.load({
 }
 .dsh-voice-trigger[data-dsh-voice-phase="waiting"]::after,
 .dsh-voice-trigger[data-dsh-voice-phase="playing"]::after,
+.dsh-voice-trigger[data-dsh-voice-phase="paused"]::after,
+.dsh-voice-trigger[data-dsh-voice-phase="finished"]::after,
 .dsh-voice-trigger[data-dsh-voice-phase="error"]::after { display: block; }
 .dsh-voice-trigger[data-dsh-voice-phase="connecting"]::after,
 .dsh-voice-trigger[data-dsh-voice-phase="preparing"]::after,
@@ -1023,7 +1421,9 @@ window.__ModuleLoader__.load({
 .dsh-voice-trigger[data-dsh-voice-phase="waiting"],
 .dsh-voice-trigger[data-dsh-voice-phase="preparing"],
 .dsh-voice-trigger[data-dsh-voice-phase="loading"],
-.dsh-voice-trigger[data-dsh-voice-phase="playing"] { color: var(--dsw-alias-state-business-primary); }
+.dsh-voice-trigger[data-dsh-voice-phase="playing"],
+.dsh-voice-trigger[data-dsh-voice-phase="paused"],
+.dsh-voice-trigger[data-dsh-voice-phase="finished"] { color: var(--dsw-alias-state-business-primary); }
 .dsh-voice-trigger[data-dsh-voice-phase="error"] { color: var(--dsw-alias-state-error-primary); }
 .dsh-voice-trigger[data-dsh-voice-phase="connecting"] svg,
 .dsh-voice-trigger[data-dsh-voice-phase="preparing"] svg,
@@ -1076,16 +1476,135 @@ window.__ModuleLoader__.load({
     right: calc(8px + 32px + 8px + 32px + 8px);
   }
 }
-.dsh-voice-notice {
+.dsh-voice-overlay {
   position: absolute;
   right: 12px;
   bottom: calc(100% + 8px);
   z-index: 20;
   box-sizing: border-box;
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(460px, calc(100% - 24px));
+  pointer-events: none;
+}
+.dsh-voice-overlay > * { pointer-events: auto; }
+.dsh-voice-player {
+  box-sizing: border-box;
+  width: 380px;
+  max-width: 100%;
+  padding: 8px 10px 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-soft, none);
+  font-size: 12px;
+  line-height: 18px;
+}
+.dsh-voice-player-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.dsh-voice-player-status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-voice-player-time {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dsh-voice-player-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dsh-voice-player-button-primary { color: var(--dsw-alias-label-primary); }
+.dsh-voice-player-button:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active); }
+@media (hover: hover) {
+  .dsh-voice-player-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dsh-voice-player-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dsh-voice-player-button svg { display: block; width: 16px; height: 16px; }
+.dsh-voice-player-range {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 18px;
+  margin: 5px 0 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.dsh-voice-player-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right,
+    var(--dsw-alias-label-primary) 0,
+    var(--dsw-alias-label-primary) var(--dsh-voice-progress, 0%),
+    color-mix(in srgb, var(--dsw-alias-label-primary) 70%, transparent) var(--dsh-voice-progress, 0%),
+    color-mix(in srgb, var(--dsw-alias-label-primary) 70%, transparent) 100%);
+}
+.dsh-voice-player-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: none;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-primary);
+  box-shadow: 0 0 0 2px var(--dsw-alias-bg-overlay);
+}
+.dsh-voice-player-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 70%, transparent);
+}
+.dsh-voice-player-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-label-primary);
+}
+.dsh-voice-player-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: none;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-primary);
+  box-shadow: 0 0 0 2px var(--dsw-alias-bg-overlay);
+}
+.dsh-voice-player-range:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: var(--dsw-radius-sm); }
+.dsh-voice-notice {
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 100%;
+  display: flex;
   align-items: flex-start;
   gap: 8px;
-  max-width: min(440px, calc(100% - 24px));
   padding: 8px 10px 8px 12px;
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-md);
@@ -1152,6 +1671,125 @@ window.__ModuleLoader__.load({
       return `${base} ${detail.length > 240 ? `${detail.slice(0, 239)}…` : detail}`
     }
 
+    /** Compact remote-control glyph for the replay/play/pause actions. */
+    function PlaybackGlyph({ kind }) {
+      const common = {
+        viewBox: '0 0 16 16',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }
+      if (kind === 'pause') {
+        return h('svg', common,
+          h('path', { d: 'M5.5 3.5v9M10.5 3.5v9' }))
+      }
+      if (kind === 'replay') {
+        return h('svg', common,
+          h('path', { d: 'M12.8 8a4.8 4.8 0 1 1-1.4-3.4' }),
+          h('path', { d: 'M12.8 3v2.8h-2.8' }))
+      }
+      if (kind === 'stop') {
+        return h('svg', common,
+          h('rect', { x: 4.5, y: 4.5, width: 7, height: 7, rx: 1.25, fill: 'currentColor', stroke: 'none' }))
+      }
+      return h('svg', common,
+        h('path', { d: 'M5 3.2 12.2 8 5 12.8V3.2Z', fill: 'currentColor', stroke: 'none' }))
+    }
+
+    function formatPlaybackTime(value) {
+      const seconds = Math.max(0, Math.floor(Number(value) || 0))
+      const minutes = Math.floor(seconds / 60)
+      const rest = seconds % 60
+      return `${minutes}:${String(rest).padStart(2, '0')}`
+    }
+
+    /** Small transport panel above the composer: pause/resume, replay and a seekable timeline. */
+    function VoicePlayer({ sessionId, controller, t, state, progress }) {
+      const phase = state.phase
+      const phaseKey = PHASE_KEYS[phase]
+      const statusText = phaseKey !== undefined ? t(phaseKey) : t('playing')
+      const duration = Math.max(0, Number(progress.duration) || 0)
+      const position = Math.max(0, Math.min(Number(progress.position) || 0, duration))
+      const approximate = progress.approximate === true
+      const total = formatPlaybackTime(duration)
+      const totalLabel = approximate ? `≈ ${total}` : total
+      const timeLabel = String(t('elapsedTime'))
+        .split('{current}').join(formatPlaybackTime(position))
+        .split('{total}').join(totalLabel)
+      const progressPercent = duration > 0 ? Math.max(0, Math.min(100, (position / duration) * 100)) : 0
+      const finished = phase === 'finished'
+      const paused = phase === 'paused'
+      let primaryKind = 'pause'
+      let primaryLabel = t('pause')
+      let primaryAction = () => controller.togglePause(sessionId)
+      if (finished) {
+        primaryKind = 'replay'
+        primaryLabel = t('replay')
+        primaryAction = () => controller.replay(sessionId)
+      } else if (paused) {
+        primaryKind = 'play'
+        primaryLabel = t('resume')
+      }
+      return h('div', {
+        className: 'dsh-voice-player',
+        'data-dsh-voice-player': '',
+        role: 'group',
+        'aria-label': t('playerLabel'),
+      },
+      h('div', { className: 'dsh-voice-player-top' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-voice-player-button dsh-voice-player-button-primary',
+          'data-dsh-voice-playback': '',
+          'aria-label': primaryLabel,
+          title: primaryLabel,
+          onClick: primaryAction,
+        }, h(PlaybackGlyph, { kind: primaryKind })),
+        finished
+          ? null
+          : h('button', {
+            type: 'button',
+            className: 'dsh-voice-player-button',
+            'data-dsh-voice-replay': '',
+            'aria-label': t('replay'),
+            title: t('replay'),
+            onClick: () => controller.replay(sessionId),
+          }, h(PlaybackGlyph, { kind: 'replay' })),
+        h('span', { className: 'dsh-voice-player-status' }, statusText),
+        h('span', {
+          className: 'dsh-voice-player-time',
+          title: approximate ? t('approximateDuration') : timeLabel,
+        }, timeLabel),
+        h('button', {
+          type: 'button',
+          className: 'dsh-voice-player-button',
+          'data-dsh-voice-stop': '',
+          'aria-label': t('stopVoice'),
+          title: t('stopVoice'),
+          onClick: () => controller.toggle(sessionId),
+        }, h(PlaybackGlyph, { kind: 'stop' }))),
+      h('input', {
+        type: 'range',
+        className: 'dsh-voice-player-range',
+        'data-dsh-voice-progress': '',
+        min: 0,
+        max: Math.max(duration, 0.05),
+        step: 0.05,
+        value: position,
+        'aria-label': t('seekLabel'),
+        'aria-valuetext': timeLabel,
+        title: approximate ? t('approximateDuration') : timeLabel,
+        style: { '--dsh-voice-progress': `${progressPercent}%` },
+        onChange: (event) => controller.seek(sessionId, Number(event.currentTarget.value)),
+      }))
+    }
+
     /** The compact speaker button in the composer toolbar. */
     function VoiceButton({ sessionId, controller, t }) {
       const state = useVoiceState(controller)
@@ -1198,31 +1836,48 @@ window.__ModuleLoader__.load({
         }, liveText))
     }
 
-    /** The failure notice above the composer; its cleanup stops a reading when the Session leaves. */
+    /** Playback controls and the failure notice above the composer; cleanup leaves the Session. */
     function VoiceNotice({ sessionId, controller, t }) {
       const state = useVoiceState(controller)
       React.useEffect(() => () => controller.leave(sessionId), [controller, sessionId])
-      const notice = state.sessionId === sessionId && state.notice !== null && state.notice.kind === 'error'
+      const active = state.enabled && state.sessionId === sessionId
+      const notice = active && state.notice !== null && state.notice.kind === 'error'
         ? state.notice
         : null
-      if (notice === null) return null
+      const progress = active && state.progress !== null && state.progress.seq === state.playbackSeq
+        ? state.progress
+        : null
+      if (notice === null && progress === null) return null
       const canRetry = state.phase === 'error' && state.enabled
-      return h('div', { className: 'dsh-voice-notice', role: 'alert', 'data-dsh-voice-notice': '' },
-        h('span', { className: 'dsh-voice-notice-text' }, noticeText(t, notice)),
-        canRetry
-          ? h('button', {
-            type: 'button',
-            className: 'dsh-voice-notice-action',
-            onClick: () => controller.retry(sessionId),
-          }, t('retry'))
+      return h('div', { className: 'dsh-voice-overlay', 'data-dsh-voice-overlay': '' },
+        progress !== null
+          ? h(VoicePlayer, {
+            key: 'player',
+            sessionId,
+            controller,
+            t,
+            state,
+            progress,
+          })
           : null,
-        h('button', {
-          type: 'button',
-          className: 'dsh-voice-notice-close',
-          'aria-label': t('dismiss'),
-          title: t('dismiss'),
-          onClick: () => controller.dismissNotice(),
-        }, '×'))
+        notice !== null
+          ? h('div', { key: 'notice', className: 'dsh-voice-notice', role: 'alert', 'data-dsh-voice-notice': '' },
+            h('span', { className: 'dsh-voice-notice-text' }, noticeText(t, notice)),
+            canRetry
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-voice-notice-action',
+                onClick: () => controller.retry(sessionId),
+              }, t('retry'))
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'dsh-voice-notice-close',
+              'aria-label': t('dismiss'),
+              title: t('dismiss'),
+              onClick: () => controller.dismissNotice(),
+            }, '×'))
+          : null)
     }
 
     /**

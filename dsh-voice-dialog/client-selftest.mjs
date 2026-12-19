@@ -20,12 +20,26 @@ class FakeAudioContext {
     this.state = 'running'
     this.destination = {}
     this.closed = false
+    this.nodes = new Set()
     this.createdFrames = []
     this.scheduled = []
     instances.ctx.push(this)
   }
-  resume() { return Promise.resolve() }
-  close() { this.closed = true; this.state = 'closed'; return Promise.resolve() }
+  suspend() {
+    this.state = 'suspended'
+    return Promise.resolve()
+  }
+  resume() {
+    this.state = 'running'
+    for (const node of [...this.nodes]) {
+      if (node.pendingEnded && !node.stopped) {
+        node.pendingEnded = false
+        node.onended?.()
+      }
+    }
+    return Promise.resolve()
+  }
+  close() { this.closed = true; this.state = 'closed'; this.nodes.clear(); return Promise.resolve() }
   createBuffer(channels, frames, rate) {
     this.createdFrames.push(frames)
     return { duration: frames / rate, getChannelData: () => new Float32Array(frames) }
@@ -37,16 +51,25 @@ class FakeAudioContext {
       onended: null,
       timer: null,
       stopped: false,
+      pendingEnded: false,
       connect() {},
-      start(at = 0) {
-        ctx.scheduled.push({ at, duration: node.buffer.duration })
+      start(at = 0, offset = 0, duration = node.buffer.duration - offset) {
+        ctx.scheduled.push({ at, offset, duration })
+        ctx.nodes.add(node)
         node.timer = setTimeout(() => {
-          if (!node.stopped) node.onended?.()
+          if (node.stopped) return
+          if (ctx.state === 'suspended') {
+            node.pendingEnded = true
+            return
+          }
+          ctx.nodes.delete(node)
+          node.onended?.()
         }, 2)
       },
       stop() {
         if (node.stopped) return
         node.stopped = true
+        ctx.nodes.delete(node)
         if (node.timer !== null) clearTimeout(node.timer)
       },
     }
@@ -98,6 +121,8 @@ class FakeWebSocket {
       this.emitPcmSeconds(3.0)
     } else if (path.includes('/hold')) {
       this.emitPcmSeconds(1.5)
+    } else if (path.includes('/manual')) {
+      // The test drives PCM and `done` manually for pause/seek assertions.
     } else if (path.includes('/short')) {
       this.emitPcmSeconds(0.04)
       this.emitText({ type: 'done' })
@@ -155,7 +180,8 @@ const sandbox = {
       playRequests.push(body)
       const wsPath = wsPaths.shift()
       assert.ok(wsPath, `unexpected play request #${playCount} for seq ${body.seq}`)
-      return { ok: true, status: 200, json: async () => ({ ok: true, wsUrl: `ws://tts.test${wsPath}`, sampleRate: 24000, chars: 40, segments: 1 }) }
+      const chars = body.seq >= 30 ? 150 : 40
+      return { ok: true, status: 200, json: async () => ({ ok: true, wsUrl: `ws://tts.test${wsPath}`, sampleRate: 24000, chars, segments: 1 }) }
     }
     throw new Error('unexpected fetch ' + url)
   },
@@ -234,7 +260,7 @@ es.deliver({ type: 'speech-ready', seq: 1, chars: 40 })
 await wait(30)
 assert.equal(playCount, 0, 'speech-ready for a stale seq is ignored')
 es.deliver({ type: 'speech-ready', seq: 2, chars: 39 })
-await waitFor(() => playCount === 1 && controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 3000, 'first stream finished')
+await waitFor(() => playCount === 1 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 2, 3000, 'first stream finished')
 assert.equal(instances.ws.length, 1)
 assert.equal(instances.ws[0].closed, true)
 const goodFrames = audio.createdFrames.reduce((sum, n) => sum + n, 0)
@@ -244,6 +270,82 @@ assert.ok(credits.length >= 1, 'credits were sent after playback ended')
 const totalCredit = credits.reduce((sum, m) => sum + m.seconds, 0)
 assert.ok(Math.abs(totalCredit - 1.8) < 0.02, `expected ~1.8 s credited, got ${totalCredit}`)
 console.log('ok ready -> prepare -> speech-ready -> one stream -> played and credited', totalCredit)
+
+function renderForTest(node) {
+  if (Array.isArray(node)) return node.map(renderForTest)
+  if (node === null || typeof node !== 'object') return node
+  if (typeof node.type === 'function') return renderForTest(node.type(node.props || {}))
+  const children = node.props?.children
+  return {
+    ...node,
+    props: {
+      ...(node.props || {}),
+      children: Array.isArray(children) ? children.map(renderForTest) : children === undefined ? children : renderForTest(children),
+    },
+  }
+}
+
+function collectRendered(node, out = []) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectRendered(item, out)
+    return out
+  }
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  out.push(node)
+  const children = node.props?.children
+  if (Array.isArray(children)) for (const child of children) collectRendered(child, out)
+  else if (children !== null && children !== undefined) collectRendered(children, out)
+  return out
+}
+
+const tUi = (key) => key === 'elapsedTime' ? '{current} / {total}' : key
+const finishedNotice = renderForTest(registered.get('voice-dialog-notice').component({ sessionId: 'sess-1', t: tUi }))
+const finishedNodes = collectRendered(finishedNotice)
+const finishedProgress = controller.getSnapshot().progress
+assert.equal(controller.getSnapshot().phase, 'finished')
+assert.equal(finishedProgress.duration, 1.8, 'the exact duration is known after done')
+assert.equal(finishedProgress.position, 1.8)
+assert.equal(finishedProgress.approximate, false)
+const finishedSlider = finishedNodes.find((node) => node.props?.['data-dsh-voice-progress'] !== undefined)
+const finishedPrimary = finishedNodes.find((node) => node.props?.['data-dsh-voice-playback'] !== undefined)
+const finishedStop = finishedNodes.find((node) => node.props?.['data-dsh-voice-stop'] !== undefined)
+assert.ok(finishedSlider, 'finished playback keeps the progress slider visible')
+assert.ok(finishedPrimary, 'finished playback keeps the replay control visible')
+assert.ok(finishedStop, 'the player exposes an explicit way to leave voice mode')
+assert.equal(finishedPrimary.props['aria-label'], 'replay')
+assert.equal(finishedStop.props['aria-label'], 'stopVoice')
+assert.equal(finishedSlider.props.max, 1.8)
+assert.equal(finishedSlider.props.value, 1.8)
+assert.equal(finishedSlider.props['aria-valuetext'], '0:01 / 0:01')
+assert.equal(finishedSlider.props.style['--dsh-voice-progress'], '100%')
+assert.equal(finishedNodes.some((node) => node.props?.['aria-live'] === 'polite'), false, 'the player must not duplicate the single live status')
+assert.equal(finishedNodes.some((node) => node.props?.['data-dsh-voice-replay'] !== undefined), false, 'finished playback has one clear replay action')
+
+// Replay and scrubbing use the cached PCM: no second synthesis request or WebSocket.
+controller.replay('sess-1')
+assert.equal(controller.getSnapshot().phase, 'playing')
+assert.ok(controller.getSnapshot().progress.position < 0.05)
+assert.equal(playCount, 1, 'replay does not call /play again')
+const playingNotice = renderForTest(registered.get('voice-dialog-notice').component({ sessionId: 'sess-1', t: tUi }))
+const playingNodes = collectRendered(playingNotice)
+assert.equal(playingNodes.find((node) => node.props?.['data-dsh-voice-playback'] !== undefined).props['aria-label'], 'pause')
+assert.ok(playingNodes.find((node) => node.props?.['data-dsh-voice-replay'] !== undefined), 'restart is available while reading')
+await waitFor(() => controller.getSnapshot().phase === 'finished', 1500, 'replay from cached PCM finished')
+assert.equal(instances.ws.length, 1, 'replay opens no new WebSocket')
+const creditsAfterReplay = instances.ws[0].sent.filter((m) => m.type === 'credit').reduce((sum, m) => sum + m.seconds, 0)
+assert.ok(Math.abs(creditsAfterReplay - 1.8) < 0.02, `replay must not credit the same audio twice (got ${creditsAfterReplay})`)
+
+const scheduledBeforeSeek = audio.scheduled.length
+controller.seek('sess-1', 0.9)
+assert.equal(controller.getSnapshot().phase, 'playing')
+assert.ok(Math.abs(controller.getSnapshot().progress.position - 0.9) < 0.02, 'seek moves the playhead immediately')
+await waitFor(() => controller.getSnapshot().phase === 'finished', 1500, 'seeked playback finished')
+assert.equal(playCount, 1, 'seek does not synthesize the text again')
+const seekParts = audio.scheduled.slice(scheduledBeforeSeek)
+assert.ok(seekParts.length >= 2, 'seek schedules the remainder of the cached chunks')
+assert.ok(Math.abs(seekParts[0].offset - 0.9) < 0.01, 'seek starts at the selected offset inside a chunk')
+assert.ok(Math.abs(seekParts.reduce((sum, part) => sum + part.duration, 0) - 0.9) < 0.02, 'seek schedules only audio after the target')
+console.log('ok progress -> replay and seek from cached PCM without a second synthesis or duplicate credit')
 
 // A duplicate ready or speech-ready for the same answer must not replay it.
 es.deliver({ type: 'ready', last: { seq: 2, turn: 1, step: 1, chars: 40 } })
@@ -267,7 +369,7 @@ held.emitPcmSeconds(1.0)
 await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, '2.5 s buffered')
 assert.ok(audio.scheduled.length > scheduledBefore)
 held.emitText({ type: 'done' })
-await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'held stream finished')
+await waitFor(() => controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 4, 1500, 'held stream finished')
 console.log('ok 2.5 s start buffer; short reply starts on done')
 
 // After playback starves, wait for the re-buffer target instead of scheduling
@@ -291,7 +393,7 @@ starving.emitPcmSeconds(2.0)
 await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, 're-buffered playback')
 assert.ok(audio.scheduled.length >= scheduledAtUnderrun + 2)
 starving.emitText({ type: 'done' })
-await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'starving stream finished')
+await waitFor(() => controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 6, 1500, 'starving stream finished')
 assert.equal(storage.get('dsh_voice_dialog_buffer_mode'), 'smooth', 'the adaptive mode is remembered')
 console.log('ok underrun -> buffering -> resumes only after the target is buffered')
 
@@ -309,7 +411,7 @@ smooth.emitPcmSeconds(2.0)
 await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, '5 s buffered')
 assert.ok(audio.scheduled.length > beforeSmoothChunk)
 smooth.emitText({ type: 'done' })
-await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'smooth stream finished')
+await waitFor(() => controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 8, 1500, 'smooth stream finished')
 console.log('ok early underrun -> next answer uses the 5 s smooth buffer')
 
 // A mid-stream server error after audible playback is reported, never auto-retried:
@@ -363,7 +465,7 @@ await wait(400)
 assert.equal(playCount, 7, 'server error is not retried automatically')
 wsPaths.push('/ok')
 controller.retry('sess-1')
-await waitFor(() => playCount === 8 && controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 2000, 'manual retry success')
+await waitFor(() => playCount === 8 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 14, 2000, 'manual retry success')
 assert.equal(controller.getSnapshot().notice, null)
 console.log('ok error -> no auto retry -> explicit Retry action recovers')
 
@@ -396,7 +498,7 @@ await waitPreparing(18, 10, 'explicit retry requests preparation again')
 assert.equal(playCount, 9, 'retrying preparation does not call synthesis directly')
 wsPaths.push('/ok')
 es2.deliver({ type: 'speech-ready', seq: 18, chars: 41 })
-await waitFor(() => playCount === 10 && controller.getSnapshot().phase === 'waiting', 2000, 'retried preparation plays')
+await waitFor(() => playCount === 10 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 18, 2000, 'retried preparation plays')
 console.log('ok preparation error -> no synthesis/fallback -> Retry prepares again -> speech-ready plays')
 
 // A newer final answer supersedes the in-flight preparation. A late
@@ -413,7 +515,7 @@ assert.equal(controller.getSnapshot().phase, 'preparing', 'late old error must n
 assert.equal(controller.getSnapshot().playbackSeq, 22)
 wsPaths.push('/ok')
 es2.deliver({ type: 'speech-ready', seq: 22, chars: 41 })
-await waitFor(() => playCount === 11 && controller.getSnapshot().phase === 'waiting', 2000, 'newest preparation plays')
+await waitFor(() => playCount === 11 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 22, 2000, 'newest preparation plays')
 console.log('ok newer final supersedes old preparation; late old events ignored')
 
 // A newer final answer also cancels audio that has already begun to play and
@@ -431,7 +533,7 @@ await wait(30)
 assert.equal(playCount, 12, 'old prepared text cannot restart playback after a newer final')
 wsPaths.push('/ok')
 es2.deliver({ type: 'speech-ready', seq: 26, chars: 41 })
-await waitFor(() => playCount === 13 && controller.getSnapshot().phase === 'waiting', 2000, 'new final plays only its own text')
+await waitFor(() => playCount === 13 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 26, 2000, 'new final plays only its own text')
 console.log('ok newer final cancels old audio and waits for the new speech-ready')
 
 // An EventSource reconnect during preparation re-requests the still-current
@@ -445,8 +547,94 @@ await waitFor(() => prepareCount === 16 && prepareRequests.at(-1)?.seq === 28, 2
 assert.equal(playCount, 13)
 wsPaths.push('/ok')
 es2.deliver({ type: 'speech-ready', seq: 28, chars: 41 })
-await waitFor(() => playCount === 14 && controller.getSnapshot().phase === 'waiting', 2000, 'reconnected preparation plays')
+await waitFor(() => playCount === 14 && controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 28, 2000, 'reconnected preparation plays')
 console.log('ok reconnect during preparation re-requests text; synthesis still waits for speech-ready')
+
+// Pause freezes planned sources; seeking while paused keeps the pause; resume
+// continues from the new position. A forward seek credits the skipped budget
+// once so the live synthesis can catch up, and replay never credits it again.
+const audio2 = instances.ctx[1]
+const wsBeforePause = instances.ws.length
+const playsBeforePause = playCount
+wsPaths.push('/manual')
+es2.deliver({ type: 'final', message: { seq: 30, turn: 15, step: 1, chars: 150 } })
+await waitPreparing(30, 17)
+es2.deliver({ type: 'speech-ready', seq: 30, chars: 150 })
+await waitFor(() => playCount === playsBeforePause + 1 && instances.ws.length === wsBeforePause + 1, 1500, 'manual stream created')
+const live = instances.ws.at(-1)
+live.emitPcmSeconds(6.0)
+assert.equal(controller.getSnapshot().phase, 'playing', '6 s of audio is enough to start')
+assert.ok(controller.getSnapshot().progress.duration >= 6)
+assert.equal(controller.getSnapshot().progress.approximate, true, 'duration is approximate while synthesis is in progress')
+controller.togglePause('sess-1')
+assert.equal(controller.getSnapshot().phase, 'paused')
+assert.equal(audio2.state, 'suspended', 'pause suspends the AudioContext clock and its scheduled sources')
+live.emitPcmSeconds(4.0)
+live.emitText({ type: 'done' })
+await wait(20)
+assert.equal(controller.getSnapshot().phase, 'paused', 'done does not end a paused player')
+assert.equal(controller.getSnapshot().progress.duration, 10, 'done replaces the estimate with the exact duration')
+assert.ok(controller.getSnapshot().progress.position < 0.05, 'the playhead stays frozen while paused')
+
+const scheduledBeforePausedSeek = audio2.scheduled.length
+controller.seek('sess-1', 6.5)
+assert.equal(controller.getSnapshot().phase, 'paused', 'seeking while paused keeps the player paused')
+assert.equal(controller.getSnapshot().progress.position, 6.5)
+assert.equal(controller.getSnapshot().progress.duration, 10)
+assert.equal(audio2.scheduled.length, scheduledBeforePausedSeek, 'no source is started while paused')
+controller.togglePause('sess-1')
+assert.equal(controller.getSnapshot().phase, 'playing')
+await waitFor(() => controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 30, 1500, 'seeked live playback finished')
+const pausedSeekParts = audio2.scheduled.slice(scheduledBeforePausedSeek)
+assert.equal(pausedSeekParts.length, 1)
+assert.ok(Math.abs(pausedSeekParts[0].offset - 0.5) < 0.01)
+assert.ok(Math.abs(pausedSeekParts[0].duration - 3.5) < 0.02)
+const liveCreditTotal = live.sent.filter((m) => m.type === 'credit').reduce((sum, m) => sum + m.seconds, 0)
+assert.ok(Math.abs(liveCreditTotal - 10) < 0.02, `forward seek advances synthesis credit exactly once (got ${liveCreditTotal})`)
+controller.replay('sess-1')
+assert.equal(controller.getSnapshot().phase, 'playing')
+await waitFor(() => controller.getSnapshot().phase === 'finished', 1500, 'replayed live stream from cache')
+assert.equal(playCount, playsBeforePause + 1, 'replay after a streamed answer uses cached PCM')
+const liveCreditAfterReplay = live.sent.filter((m) => m.type === 'credit').reduce((sum, m) => sum + m.seconds, 0)
+assert.ok(Math.abs(liveCreditAfterReplay - 10) < 0.02, 'replay after streaming adds no duplicate credit')
+console.log('ok pause freezes playback; paused seek and resume start at the target; replay of cached long-form audio')
+
+// A forward seek into audio CosyVoice has not synthesized yet waits on the
+// same stream, discards frames before the target, then starts at the target
+// once the usual start buffer from that point has arrived.
+const preparesBeforeForwardSeek = prepareCount
+const playsBeforeForwardSeek = playCount
+const wsBeforeForwardSeek = instances.ws.length
+wsPaths.push('/manual')
+es2.deliver({ type: 'final', message: { seq: 32, turn: 16, step: 1, chars: 150 } })
+await waitPreparing(32, preparesBeforeForwardSeek + 1)
+es2.deliver({ type: 'speech-ready', seq: 32, chars: 150 })
+await waitFor(() => playCount === playsBeforeForwardSeek + 1 && instances.ws.length === wsBeforeForwardSeek + 1, 1500, 'forward-seek stream created')
+const liveForward = instances.ws.at(-1)
+liveForward.emitPcmSeconds(6.0)
+assert.equal(controller.getSnapshot().phase, 'playing')
+assert.ok(controller.getSnapshot().progress.duration > 6, 'the char-based estimate covers audio not synthesized yet')
+controller.seek('sess-1', 8)
+assert.equal(controller.getSnapshot().phase, 'buffering', 'a target beyond synthesized audio waits for the stream')
+assert.equal(controller.getSnapshot().progress.position, 8)
+assert.equal(controller.getSnapshot().progress.buffered, 6)
+liveForward.emitPcmSeconds(1.0)
+liveForward.emitPcmSeconds(1.0)
+assert.equal(controller.getSnapshot().phase, 'buffering', 'frames wholly before the target are discarded')
+liveForward.emitPcmSeconds(1.0)
+assert.equal(controller.getSnapshot().phase, 'buffering', 'only audio from the target counts toward its start buffer')
+assert.ok(controller.getSnapshot().progress.buffered >= 9)
+liveForward.emitPcmSeconds(1.5)
+assert.equal(controller.getSnapshot().phase, 'playing', '2.5 s from the target starts playback')
+assert.equal(controller.getSnapshot().progress.position, 8)
+liveForward.emitText({ type: 'done' })
+await waitFor(() => controller.getSnapshot().phase === 'finished' && controller.getSnapshot().playbackSeq === 32, 1500, 'forward-seeked live playback finished')
+assert.equal(controller.getSnapshot().progress.duration, 10.5)
+assert.equal(controller.getSnapshot().progress.position, 10.5)
+assert.equal(playCount, playsBeforeForwardSeek + 1, 'forward seek stays on the original synthesis session')
+const forwardCredit = liveForward.sent.filter((m) => m.type === 'credit').reduce((sum, m) => sum + m.seconds, 0)
+assert.ok(Math.abs(forwardCredit - 10.5) < 0.02, `forward seek credits the skipped range once (got ${forwardCredit})`)
+console.log('ok forward seek beyond synthesized audio buffers on the same WebSocket and starts at the target')
 
 controller.dispose()
 console.log('\nALL CLIENT CONTROLLER CHECKS PASSED')
