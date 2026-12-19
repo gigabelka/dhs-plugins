@@ -1,0 +1,11 @@
+# Voice dialogue: one speaker beside the composer microphone plus a local
+# CosyVoice long-form streaming client. Override these fields in this bundle's
+# row if your service runs at another address or uses another saved voice.
+- insert:
+    - id: voice-dialog
+      name: '@local/dsh-voice-dialog'
+      config:
+        baseUrl: http://127.0.0.1:50000
+        mode: zero_shot
+        spkId: ''
+        leadSeconds: 90

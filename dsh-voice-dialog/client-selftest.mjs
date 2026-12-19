@@ -1,0 +1,452 @@
+// Behavioral check of the browser controller with fake browser APIs.
+// No rendering or screenshots: only event/stream/buffer/credit state.
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import vm from 'node:vm'
+
+const code = await readFile(new URL('./client.js', import.meta.url), 'utf8')
+let captured
+const instances = { ws: [], es: [], ctx: [] }
+let playCount = 0
+let prepareCount = 0
+const wsPaths = []
+const playRequests = []
+const prepareRequests = []
+const storage = new Map()
+
+class FakeAudioContext {
+  constructor() {
+    this.currentTime = 0
+    this.state = 'running'
+    this.destination = {}
+    this.closed = false
+    this.createdFrames = []
+    this.scheduled = []
+    instances.ctx.push(this)
+  }
+  resume() { return Promise.resolve() }
+  close() { this.closed = true; this.state = 'closed'; return Promise.resolve() }
+  createBuffer(channels, frames, rate) {
+    this.createdFrames.push(frames)
+    return { duration: frames / rate, getChannelData: () => new Float32Array(frames) }
+  }
+  createBufferSource() {
+    const ctx = this
+    const node = {
+      buffer: null,
+      onended: null,
+      timer: null,
+      stopped: false,
+      connect() {},
+      start(at = 0) {
+        ctx.scheduled.push({ at, duration: node.buffer.duration })
+        node.timer = setTimeout(() => {
+          if (!node.stopped) node.onended?.()
+        }, 2)
+      },
+      stop() {
+        if (node.stopped) return
+        node.stopped = true
+        if (node.timer !== null) clearTimeout(node.timer)
+      },
+    }
+    return node
+  }
+}
+
+class FakeWebSocket {
+  constructor(url) {
+    this.url = url
+    this.readyState = 0
+    this.binaryType = 'blob'
+    this.sent = []
+    this.closed = false
+    instances.ws.push(this)
+    setTimeout(() => {
+      if (this.closed) return
+      this.readyState = 1
+      this.onopen?.({})
+      this.emitServer()
+    }, 0)
+  }
+  send(text) { this.sent.push(JSON.parse(text)) }
+  close() {
+    if (this.closed) return
+    this.closed = true
+    this.readyState = 3
+    const handler = this.onclose
+    setTimeout(() => handler?.({}), 0)
+  }
+  message(data) { this.onmessage?.({ data }) }
+  emitText(obj) { this.message(JSON.stringify(obj)) }
+  emitBinary(bytes) { this.message(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)) }
+  emitPcmSeconds(seconds, rate = 24000, splitAtOdd = false) {
+    const frames = Math.round(seconds * rate)
+    const bytes = new Uint8Array(frames * 2)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i % 13 === 0) ? 1 : 0
+    if (splitAtOdd) {
+      this.emitBinary(bytes.subarray(0, 3))
+      this.emitBinary(bytes.subarray(3))
+    } else {
+      this.emitBinary(bytes)
+    }
+  }
+  emitServer() {
+    this.emitText({ type: 'started', sample_rate: 24000, segments: 1 })
+    const path = new URL(this.url).pathname
+    if (path.includes('/hold3')) {
+      this.emitPcmSeconds(3.0)
+    } else if (path.includes('/hold')) {
+      this.emitPcmSeconds(1.5)
+    } else if (path.includes('/short')) {
+      this.emitPcmSeconds(0.04)
+      this.emitText({ type: 'done' })
+    } else if (path.includes('/partial')) {
+      // Enough audio to start playing, then the server fails mid-stream.
+      this.emitPcmSeconds(6.0)
+      setTimeout(() => {
+        if (!this.closed) this.emitText({ type: 'error', message: 'Speech synthesis failed for this text.' })
+      }, 15)
+    } else if (path.includes('/error')) {
+      this.emitText({ type: 'error', message: 'Speech synthesis failed for this text.' })
+    } else {
+      this.emitPcmSeconds(1.5, 24000, true)
+      this.emitPcmSeconds(0.3)
+      this.emitText({ type: 'done' })
+    }
+  }
+}
+
+class FakeEventSource {
+  constructor(url) {
+    this.url = url
+    this.closed = false
+    instances.es.push(this)
+  }
+  close() { this.closed = true }
+  deliver(payload) { this.onmessage?.({ data: JSON.stringify(payload) }) }
+}
+
+const React = {
+  Fragment: Symbol('Fragment'),
+  createElement(type, props, ...children) { return { type, props: { ...(props || {}), children } } },
+  useState(initial) { return [initial, () => {}] },
+  useEffect() {},
+  useSyncExternalStore(storeGet, getSnapshot) { return getSnapshot() },
+}
+
+const sandbox = {
+  console,
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  AbortController, AbortSignal,
+  Uint8Array, DataView, ArrayBuffer, Math, JSON, Number, Promise, Error, Set, Map,
+  fetch: async (url, init = {}) => {
+    if (String(url).endsWith('/api/dsh-voice-dialog/prepare')) {
+      prepareCount += 1
+      const body = JSON.parse(init.body)
+      assert.equal(body.sessionId, 'sess-1')
+      prepareRequests.push(body)
+      return { ok: true, status: 200, json: async () => ({ ok: true, seq: body.seq, state: 'preparing' }) }
+    }
+    if (String(url).endsWith('/api/dsh-voice-dialog/play')) {
+      playCount += 1
+      const body = JSON.parse(init.body)
+      assert.equal(body.sessionId, 'sess-1')
+      playRequests.push(body)
+      const wsPath = wsPaths.shift()
+      assert.ok(wsPath, `unexpected play request #${playCount} for seq ${body.seq}`)
+      return { ok: true, status: 200, json: async () => ({ ok: true, wsUrl: `ws://tts.test${wsPath}`, sampleRate: 24000, chars: 40, segments: 1 }) }
+    }
+    throw new Error('unexpected fetch ' + url)
+  },
+  AudioContext: FakeAudioContext,
+  WebSocket: FakeWebSocket,
+  EventSource: FakeEventSource,
+  localStorage: {
+    getItem: (key) => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => storage.set(key, String(value)),
+  },
+}
+sandbox.__ModuleLoader__ = { load(module) { captured = module } }
+sandbox.window = sandbox
+vm.createContext(sandbox)
+vm.runInContext(code, sandbox, { filename: 'client.js' })
+assert.equal(captured.id, '@local/dsh-voice-dialog')
+const plugin = captured.factory((name) => { assert.equal(name, 'react'); return React })
+assert.equal(plugin.inject.join(','), 'slots,locale')
+
+const registered = new Map()
+const disposers = []
+const ctx = {
+  locale: { register() { return () => {} } },
+  effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); return d },
+  slots: {
+    inject(_name, callback) { return callback() },
+    register(def, component) { registered.set(def.id, { def, component }); return () => {} },
+  },
+}
+plugin.apply(ctx)
+assert.equal(registered.has('voice-dialog'), true)
+assert.equal(registered.has('voice-dialog-notice'), true)
+const buttonProps = registered.get('voice-dialog').component({ sessionId: 'sess-1', t: (k) => k })
+const controller = buttonProps.props.controller
+const noticeProps = registered.get('voice-dialog-notice').component({ sessionId: 'sess-1', t: (k) => k })
+assert.equal(controller, noticeProps.props.controller)
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+async function waitFor(predicate, timeout = 3000, label = 'condition') {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeout) throw new Error(`timeout waiting for ${label}; state=${JSON.stringify(controller.getSnapshot())}`)
+    await wait(5)
+  }
+}
+
+async function waitPreparing(seq, expectedPrepareCount, label = `prepare request for seq ${seq}`) {
+  await waitFor(() => prepareCount === expectedPrepareCount && prepareRequests.at(-1)?.seq === seq
+    && controller.getSnapshot().phase === 'preparing' && controller.getSnapshot().playbackSeq === seq, 2000, label)
+}
+
+controller.toggle('sess-1')
+assert.equal(controller.getSnapshot().enabled, true)
+assert.equal(controller.getSnapshot().phase, 'connecting')
+assert.equal(instances.ctx.length, 1)
+const audio = instances.ctx[0]
+const es = instances.es[0]
+es.onopen?.({})
+assert.equal(controller.getSnapshot().phase, 'waiting')
+es.onerror?.({})
+assert.equal(controller.getSnapshot().notice.code, 'EVENTS_UNAVAILABLE')
+es.onopen?.({})
+assert.equal(controller.getSnapshot().notice, null)
+es.deliver({ type: 'ready', readError: true })
+assert.equal(controller.getSnapshot().notice.code, 'SESSION_READ_FAILED')
+assert.equal(controller.getSnapshot().phase, 'waiting')
+
+// Initial ready only asks for the separate spoken text. No synthesis request
+// may exist until the Host sends speech-ready for the complete prepared text.
+wsPaths.push('/ok')
+es.deliver({ type: 'ready', last: { seq: 2, turn: 1, step: 1, chars: 40 } })
+await waitPreparing(2, 1, 'initial ready requests text preparation')
+assert.equal(playCount, 0, 'ready alone must never start synthesis')
+assert.equal(instances.ws.length, 0)
+es.deliver({ type: 'speech-ready', seq: 1, chars: 40 })
+await wait(30)
+assert.equal(playCount, 0, 'speech-ready for a stale seq is ignored')
+es.deliver({ type: 'speech-ready', seq: 2, chars: 39 })
+await waitFor(() => playCount === 1 && controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 3000, 'first stream finished')
+assert.equal(instances.ws.length, 1)
+assert.equal(instances.ws[0].closed, true)
+const goodFrames = audio.createdFrames.reduce((sum, n) => sum + n, 0)
+assert.equal(goodFrames, 43200, 'a PCM16 sample split across WebSocket frames stays aligned')
+const credits = instances.ws[0].sent.filter((m) => m.type === 'credit')
+assert.ok(credits.length >= 1, 'credits were sent after playback ended')
+const totalCredit = credits.reduce((sum, m) => sum + m.seconds, 0)
+assert.ok(Math.abs(totalCredit - 1.8) < 0.02, `expected ~1.8 s credited, got ${totalCredit}`)
+console.log('ok ready -> prepare -> speech-ready -> one stream -> played and credited', totalCredit)
+
+// A duplicate ready or speech-ready for the same answer must not replay it.
+es.deliver({ type: 'ready', last: { seq: 2, turn: 1, step: 1, chars: 40 } })
+es.deliver({ type: 'speech-ready', seq: 2, chars: 39 })
+await wait(50)
+assert.equal(playCount, 1)
+assert.equal(prepareCount, 1)
+
+// The player buffers 2.5 s before starting, unless the whole short answer is done.
+wsPaths.push('/hold')
+es.deliver({ type: 'final', message: { seq: 4, turn: 2, step: 1, chars: 40 } })
+await waitPreparing(4, 2, 'seq 4 requested preparation')
+assert.equal(playCount, 1, 'final alone does not start synthesis')
+es.deliver({ type: 'speech-ready', seq: 4, chars: 41 })
+await waitFor(() => playCount === 2 && instances.ws.length === 2, 1500, 'hold stream created')
+const held = instances.ws[1]
+await wait(40)
+assert.equal(controller.getSnapshot().phase, 'loading', 'must not start with only 1.5 s buffered')
+const scheduledBefore = audio.scheduled.length
+held.emitPcmSeconds(1.0)
+await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, '2.5 s buffered')
+assert.ok(audio.scheduled.length > scheduledBefore)
+held.emitText({ type: 'done' })
+await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'held stream finished')
+console.log('ok 2.5 s start buffer; short reply starts on done')
+
+// After playback starves, wait for the re-buffer target instead of scheduling
+// tiny fragments with a 60 ms gap; one early underrun raises the next target.
+wsPaths.push('/hold3')
+es.deliver({ type: 'final', message: { seq: 6, turn: 3, step: 1, chars: 40 } })
+await waitPreparing(6, 3)
+es.deliver({ type: 'speech-ready', seq: 6, chars: 41 })
+await waitFor(() => playCount === 3 && instances.ws.length === 3, 1500, 'long-buffer stream created')
+const starving = instances.ws[2]
+await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, 'long-buffer playback')
+audio.currentTime = 10 // 10 s elapsed without another frame: the 3 s buffer is empty.
+await waitFor(() => controller.getSnapshot().phase === 'buffering', 1500, 'underrun detected')
+assert.equal(starving.sent.filter((m) => m.type === 'underrun').length, 1)
+const scheduledAtUnderrun = audio.scheduled.length
+starving.emitPcmSeconds(1.0)
+await wait(50)
+assert.equal(controller.getSnapshot().phase, 'buffering')
+assert.equal(audio.scheduled.length, scheduledAtUnderrun, 'must wait for the re-buffer target')
+starving.emitPcmSeconds(2.0)
+await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, 're-buffered playback')
+assert.ok(audio.scheduled.length >= scheduledAtUnderrun + 2)
+starving.emitText({ type: 'done' })
+await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'starving stream finished')
+assert.equal(storage.get('dsh_voice_dialog_buffer_mode'), 'smooth', 'the adaptive mode is remembered')
+console.log('ok underrun -> buffering -> resumes only after the target is buffered')
+
+// The early underrun made the next answer use the 5 s smooth start buffer.
+wsPaths.push('/hold3')
+es.deliver({ type: 'final', message: { seq: 8, turn: 4, step: 1, chars: 40 } })
+await waitPreparing(8, 4)
+es.deliver({ type: 'speech-ready', seq: 8, chars: 41 })
+await waitFor(() => playCount === 4 && instances.ws.length === 4, 1500, 'smooth-buffer stream created')
+const smooth = instances.ws[3]
+await wait(40)
+assert.equal(controller.getSnapshot().phase, 'loading', '3 s is below the 5 s smooth target')
+const beforeSmoothChunk = audio.scheduled.length
+smooth.emitPcmSeconds(2.0)
+await waitFor(() => controller.getSnapshot().phase === 'playing', 1500, '5 s buffered')
+assert.ok(audio.scheduled.length > beforeSmoothChunk)
+smooth.emitText({ type: 'done' })
+await waitFor(() => controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 1500, 'smooth stream finished')
+console.log('ok early underrun -> next answer uses the 5 s smooth buffer')
+
+// A mid-stream server error after audible playback is reported, never auto-retried:
+// the same final text must not be posted to synthesis again or replayed from the start.
+const scheduledBeforePartial = audio.scheduled.length
+wsPaths.push('/partial')
+es.deliver({ type: 'final', message: { seq: 10, turn: 5, step: 1, chars: 40 } })
+await waitPreparing(10, 5)
+es.deliver({ type: 'speech-ready', seq: 10, chars: 41 })
+await waitFor(() => playCount === 5 && instances.ws.length === 5, 1500, 'partial stream created')
+await waitFor(() => controller.getSnapshot().phase === 'error', 1500, 'partial stream error')
+assert.equal(controller.getSnapshot().notice.code, 'TTS_STREAM_ERROR')
+assert.ok(audio.scheduled.length > scheduledBeforePartial, 'the failing attempt had already started playing')
+assert.equal(playRequests.filter((r) => r.seq === 10).length, 1, 'seq 10 was synthesized exactly once')
+await wait(500)
+assert.equal(playCount, 5, 'no automatic second synthesis request')
+assert.equal(instances.ws.length, 5, 'no automatic second WebSocket')
+console.log('ok mid-stream error stops once -> no automatic text replay')
+
+// Stopping releases the socket, EventSource and AudioContext; no timers revive playback.
+wsPaths.push('/hold3')
+es.deliver({ type: 'final', message: { seq: 12, turn: 6, step: 1, chars: 40 } })
+await waitPreparing(12, 6)
+es.deliver({ type: 'speech-ready', seq: 12, chars: 41 })
+await waitFor(() => playCount === 6 && instances.ws.length === 6, 1500, 'stoppable stream created')
+await wait(30)
+controller.toggle('sess-1')
+assert.equal(controller.getSnapshot().enabled, false)
+assert.equal(controller.getSnapshot().phase, 'off')
+assert.equal(instances.ws[5].closed, true)
+assert.equal(instances.ctx[0].closed, true)
+assert.equal(instances.es[0].closed, true)
+await wait(500)
+assert.equal(playCount, 6, 'no retry or fetch after stopping')
+assert.equal(instances.ws.length, 6, 'no new socket after stopping')
+console.log('ok stop releases socket, event stream and audio context')
+
+// An error stream is not retried automatically; the explicit Retry action recovers.
+controller.toggle('sess-1')
+assert.equal(instances.es.length, 2)
+const es2 = instances.es[1]
+es2.onopen?.({})
+wsPaths.push('/error')
+es2.deliver({ type: 'final', message: { seq: 14, turn: 7, step: 1, chars: 40 } })
+await waitPreparing(14, 7)
+assert.equal(playCount, 6, 'a new activation again waits for speech-ready')
+es2.deliver({ type: 'speech-ready', seq: 14, chars: 41 })
+await waitFor(() => playCount === 7 && controller.getSnapshot().phase === 'error', 2000, 'single error attempt')
+assert.equal(controller.getSnapshot().notice.code, 'TTS_STREAM_ERROR')
+await wait(400)
+assert.equal(playCount, 7, 'server error is not retried automatically')
+wsPaths.push('/ok')
+controller.retry('sess-1')
+await waitFor(() => playCount === 8 && controller.getSnapshot().phase === 'waiting' && controller.getSnapshot().playbackSeq === null, 2000, 'manual retry success')
+assert.equal(controller.getSnapshot().notice, null)
+console.log('ok error -> no auto retry -> explicit Retry action recovers')
+
+// A near-empty random-seed result is surfaced once, not silently played and not retried.
+wsPaths.push('/short')
+es2.deliver({ type: 'final', message: { seq: 16, turn: 8, step: 1, chars: 40 } })
+await waitPreparing(16, 8)
+es2.deliver({ type: 'speech-ready', seq: 16, chars: 41 })
+await waitFor(() => playCount === 9 && controller.getSnapshot().phase === 'error', 2000, 'short stream reported')
+assert.equal(controller.getSnapshot().notice.code, 'TTS_SHORT_AUDIO')
+await wait(400)
+assert.equal(playCount, 9, 'incomplete audio is not retried automatically')
+assert.equal(instances.ws.length, 9)
+console.log('ok incomplete audio -> reported once -> no automatic retry')
+
+// If the auxiliary model cannot produce the spoken text, nothing is synthesized
+// and the original answer is never used as a fallback. Retry prepares again.
+es2.deliver({ type: 'final', message: { seq: 18, turn: 9, step: 1, chars: 40 } })
+await waitPreparing(18, 9)
+assert.equal(playCount, 9, 'no synthesis request while speech text is being prepared')
+es2.deliver({ type: 'speech-prepare-error', seq: 18, code: 'SPEECH_PREPARE_FAILED' })
+await waitFor(() => controller.getSnapshot().phase === 'error', 1500, 'preparation failure shown')
+assert.equal(controller.getSnapshot().notice.code, 'SPEECH_PREPARE_FAILED')
+assert.equal(playCount, 9, 'preparation failure never falls back to raw-answer synthesis')
+assert.equal(instances.ws.length, 9)
+await wait(100)
+assert.equal(playCount, 9, 'preparation failure is not auto-retried')
+controller.retry('sess-1')
+await waitPreparing(18, 10, 'explicit retry requests preparation again')
+assert.equal(playCount, 9, 'retrying preparation does not call synthesis directly')
+wsPaths.push('/ok')
+es2.deliver({ type: 'speech-ready', seq: 18, chars: 41 })
+await waitFor(() => playCount === 10 && controller.getSnapshot().phase === 'waiting', 2000, 'retried preparation plays')
+console.log('ok preparation error -> no synthesis/fallback -> Retry prepares again -> speech-ready plays')
+
+// A newer final answer supersedes the in-flight preparation. A late
+// speech-ready or error for the old seq must not touch the new one.
+es2.deliver({ type: 'final', message: { seq: 20, turn: 10, step: 1, chars: 40 } })
+await waitPreparing(20, 11)
+es2.deliver({ type: 'final', message: { seq: 22, turn: 11, step: 1, chars: 40 } })
+await waitPreparing(22, 12)
+es2.deliver({ type: 'speech-ready', seq: 20, chars: 41 })
+await wait(30)
+assert.equal(playCount, 10, 'late speech-ready from superseded preparation is ignored')
+es2.deliver({ type: 'speech-prepare-error', seq: 20, code: 'SPEECH_PREPARE_FAILED' })
+assert.equal(controller.getSnapshot().phase, 'preparing', 'late old error must not replace the newer preparation')
+assert.equal(controller.getSnapshot().playbackSeq, 22)
+wsPaths.push('/ok')
+es2.deliver({ type: 'speech-ready', seq: 22, chars: 41 })
+await waitFor(() => playCount === 11 && controller.getSnapshot().phase === 'waiting', 2000, 'newest preparation plays')
+console.log('ok newer final supersedes old preparation; late old events ignored')
+
+// A newer final answer also cancels audio that has already begun to play and
+// waits for its own complete prepared text.
+es2.deliver({ type: 'final', message: { seq: 24, turn: 12, step: 1, chars: 40 } })
+await waitPreparing(24, 13)
+wsPaths.push('/hold3')
+es2.deliver({ type: 'speech-ready', seq: 24, chars: 41 })
+await waitFor(() => playCount === 12 && instances.ws.length === 12, 2000, 'older playback started')
+es2.deliver({ type: 'final', message: { seq: 26, turn: 13, step: 1, chars: 40 } })
+await waitPreparing(26, 14, 'new final cancels playback and requests preparation')
+await waitFor(() => instances.ws[11].closed === true, 1500, 'previous TTS stream closed')
+es2.deliver({ type: 'speech-ready', seq: 24, chars: 41 })
+await wait(30)
+assert.equal(playCount, 12, 'old prepared text cannot restart playback after a newer final')
+wsPaths.push('/ok')
+es2.deliver({ type: 'speech-ready', seq: 26, chars: 41 })
+await waitFor(() => playCount === 13 && controller.getSnapshot().phase === 'waiting', 2000, 'new final plays only its own text')
+console.log('ok newer final cancels old audio and waits for the new speech-ready')
+
+// An EventSource reconnect during preparation re-requests the still-current
+// text; it does not synthesize without speech-ready or trigger TTS retries.
+es2.deliver({ type: 'final', message: { seq: 28, turn: 14, step: 1, chars: 40 } })
+await waitPreparing(28, 15)
+es2.onerror?.({})
+assert.equal(controller.getSnapshot().notice, null, 'preparing survives a transient event-stream error quietly')
+es2.onopen?.({})
+await waitFor(() => prepareCount === 16 && prepareRequests.at(-1)?.seq === 28, 2000, 'reconnect re-requests preparation')
+assert.equal(playCount, 13)
+wsPaths.push('/ok')
+es2.deliver({ type: 'speech-ready', seq: 28, chars: 41 })
+await waitFor(() => playCount === 14 && controller.getSnapshot().phase === 'waiting', 2000, 'reconnected preparation plays')
+console.log('ok reconnect during preparation re-requests text; synthesis still waits for speech-ready')
+
+controller.dispose()
+console.log('\nALL CLIENT CONTROLLER CHECKS PASSED')
