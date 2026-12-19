@@ -13,6 +13,7 @@ import {
   findFinalForTurn,
   findLatestFinal,
   normalizeConfig,
+  normalizeSpeechStress,
   prepareSpeechForSynthesis,
   resolveSpeechRoute,
   speechText,
@@ -48,6 +49,24 @@ const turnEnd = (seq, turn, kind = 'completed') => ({ type: 'turn/end', seq, dat
 
 test('strips emphasis but keeps ordinary prose', () => {
   assert.equal(speechText('Привет, **мир**! Это _обычный_ ~~текст~~.'), 'Привет, мир! Это обычный текст.')
+})
+
+test('preserves explicit combining stress marks through Markdown cleaning', () => {
+  assert.equal(
+    speechText('В **за\u0301мке** стоял замо\u0301к, а Москва\u0301 — столица.'),
+    'В за\u0301мке стоял замо\u0301к, а Москва\u0301 — столица.',
+  )
+})
+
+test('normalizes common Russian stress spellings to vowel plus U+0301', () => {
+  assert.equal(normalizeSpeechStress('з+амок и зам+ок'), 'за\u0301мок и замо\u0301к')
+  assert.equal(
+    normalizeSpeechStress('+армия, \u0301армия, сло\u0341во, сло\u00B4во, сло\u02B9во'),
+    'а\u0301рмия, а\u0301рмия, сло\u0301во, сло\u0301во, сло\u0301во',
+  )
+  assert.equal(normalizeSpeechStress('сло\u0301\u0301во, с\u0301лово, ё\u0301лка'), 'сло\u0301во, слово, ёлка')
+  assert.equal(normalizeSpeechStress('два+один, 2+один, C++ и cafe\u0301'), 'два+один, 2+один, C++ и cafe\u0301')
+  assert.equal(normalizeSpeechStress('сло\u0301во'), 'сло\u0301во')
 })
 
 test('drops fenced code, inline code, link destinations and bare URLs', () => {
@@ -229,6 +248,16 @@ test('builds a dedicated speech-preparation prompt and resolves the session mode
   assert.match(request.system, /Передай в устном тексте всё содержание/, 'the spoken text must cover the complete answer')
   assert.match(request.system, /Не сокращай и не опускай/i, 'the model must not be allowed to leave out secondary details')
   assert.doesNotMatch(request.system, /опусти второстепенные|перескажи главное/i, 'the preparation request must not ask for a summary')
+  assert.match(request.system, /U\+0301/)
+  assert.match(request.system, /за\u0301мок/)
+  assert.match(request.system, /замо\u0301к/)
+  assert.match(request.system, /омографах/)
+  assert.match(request.system, /Не расставляй знаки механически/)
+  const allStress = buildSpeechPreparationRequest('Замок.', 'ALL')
+  assert.match(allStress.system, /в каждом многосложном русском слове/)
+  const noStress = buildSpeechPreparationRequest('Замок.', 'off')
+  assert.match(noStress.system, /Не добавляй в текст знаки ударения/)
+  assert.doesNotMatch(noStress.system, /U\+0301/)
   assert.match(request.user, /\*\*разметкой\*\*/)
   const ctx = {
     get(name) {
@@ -332,6 +361,29 @@ await asyncTest('uses the prepared-call path with the least reasoning effort and
   assert.equal(streamSeen.maxTokens, 900)
 })
 
+await asyncTest('normalizes stress marks in the prepared text and passes the configured stress mode to the model', async () => {
+  let streamSeen
+  const ctx = {
+    get(name) {
+      if (name !== 'llm') return undefined
+      return {
+        stream(options) {
+          streamSeen = options
+          return (async function* () {
+            yield { type: 'text-delta', text: 'В з+амке стоял замо\u0301к.' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+  }
+  const config = normalizeConfig({ provider: 'p', model: 'm', stressMode: 'all' })
+  const prepared = await prepareSpeechForSynthesis(ctx, config, 'Замок.', 's1', new AbortController().signal)
+  assert.equal(prepared, 'В за\u0301мке стоял замо\u0301к.')
+  assert.match(streamSeen.system, /в каждом многосложном русском слове/)
+  assert.match(streamSeen.system, /U\+0301/)
+})
+
 await asyncTest('rejects truncated, unfinished, failed, empty and markup-only preparations without a raw fallback', async () => {
   const fakeCtx = (chunks) => ({
     get(name) {
@@ -369,8 +421,12 @@ test('normalizes config and discovers the WebSocket URL without hard-coded voice
     model: undefined,
     prepareTimeoutMs: 120000,
     speechMaxTokens: 4096,
+    stressMode: 'auto',
   })
   assert.equal(normalizeConfig({ seed: '42' }).seed, 42)
+  assert.equal(normalizeConfig({ stressMode: 'ALL' }).stressMode, 'all')
+  assert.equal(normalizeConfig({ stressMode: 'off' }).stressMode, 'off')
+  assert.equal(normalizeConfig({ stressMode: 'unknown' }).stressMode, 'auto')
   assert.equal(normalizeConfig({ provider: 'only-provider' }).provider, undefined, 'a route needs both provider and model')
   const boundedRoute = normalizeConfig({
     provider: '  custom ', model: ' custom-model ', prepareTimeoutMs: '1', speechMaxTokens: 99999999,

@@ -3,7 +3,7 @@
 // text reaches CosyVoice and never the original assistant answer.
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { apply, clearOptionsCache, speechText } from './index.js'
+import { apply, clearOptionsCache, normalizeSpeechStress, speechText } from './index.js'
 
 const realFetch = globalThis.fetch
 const ttsPosts = []
@@ -28,11 +28,11 @@ const routes = new Map()
 const disposers = []
 const llmStreams = []
 const preparedQueue = [
-  '**Добрый день.** Это отдельный короткий текст, подготовленный для голосового чтения.',
-  'Второй подготовленный текст. Его читает только синтезатор.',
+  '**Добрый день.** Это за\u0301мок, а это замо\u0301к. Отдельный короткий текст для голосового чтения.',
+  'Второй подготовленный текст: з+амок и замо\u0301к. Его читает только синтезатор.',
   'Третий подготовленный текст, который не должен дойти до синтеза после отключения режима.',
 ]
-const expectedPrepared = preparedQueue.map((raw) => speechText(raw))
+const expectedPrepared = preparedQueue.map((raw) => normalizeSpeechStress(speechText(raw)))
 const ctx = {
   get(name) {
     if (name !== 'llm') return undefined
@@ -164,6 +164,7 @@ async function verifyLiveStream(wsUrl) {
   let frames = 0
   let sampleRate = 24000
   let done = false
+  const segments = []
   const ws = new WebSocket(wsUrl)
   ws.binaryType = 'arraybuffer'
   await new Promise((resolve, reject) => {
@@ -172,6 +173,7 @@ async function verifyLiveStream(wsUrl) {
       if (typeof event.data === 'string') {
         const message = JSON.parse(event.data)
         if (message.type === 'started') sampleRate = message.sample_rate
+        if (message.type === 'segment' && message.state === 'start' && typeof message.text === 'string') segments.push(message.text)
         if (message.type === 'error') { clearTimeout(timer); reject(new Error(message.message)) }
         if (message.type === 'done') { done = true; clearTimeout(timer); ws.close(); resolve() }
       } else {
@@ -185,7 +187,7 @@ async function verifyLiveStream(wsUrl) {
   })
   assert.equal(done, true)
   assert.ok(bytes > 0 && frames > 0)
-  return { bytes, frames, seconds: bytes / 2 / sampleRate }
+  return { bytes, frames, seconds: bytes / 2 / sampleRate, segments }
 }
 
 async function play(seq, headers = {}) {
@@ -229,6 +231,9 @@ async function playAndVerify(seq, expectedText) {
     try {
       const audio = await verifyLiveStream(payload.wsUrl)
       if (audio.seconds >= 0.12) {
+        if (expectedText.includes('\u0301')) {
+          assert.ok(audio.segments.some((segment) => segment.includes('\u0301')), 'the stress mark reached the synthesis segment')
+        }
         const posted = ttsPosts.slice(postCountBefore)
         assert.ok(posted.length > 0)
         for (const entry of posted) {
@@ -274,6 +279,7 @@ try {
   assert.equal(firstModel.options.maxTokens, 4096)
   assert.equal(Object.hasOwn(firstModel.options, 'tools'), false, 'the preparation model gets no tools')
   assert.match(firstModel.options.system, /синтеза/)
+  assert.match(firstModel.options.system, /U\+0301/, 'the preparation request asks for explicit CosyVoice3 stress marks')
   const firstSource = firstModel.options.messages[0].content[0].text
   assert.match(firstSource, /Первый \*\*готовый\*\* ответ/, 'preparation reads the original final ordinary text')
   assert.equal(firstModel.raw.includes('Добрый день'), true)

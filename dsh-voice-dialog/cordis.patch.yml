@@ -9,3 +9,4 @@
         mode: zero_shot
         spkId: ''
         leadSeconds: 90
+        stressMode: auto
