@@ -5,7 +5,7 @@
  * half reads the Session log, takes the last assistant message of a normally
  * completed turn, and asks the current language model for a separate plain-text
  * spoken version made for speech synthesis. Only after that auxiliary answer has
- * arrived completely is it cleaned and cached as the sole text a CosyVoice
+ * arrived completely is it cleaned and cached as the sole text a compatible
  * long-form session may receive. The original answer is never sent to the
  * synthesizer, and there is no raw-text fallback when preparation fails.
  *
@@ -25,26 +25,29 @@ const PREPARE_PATH = `${PREFIX}/prepare`
 const PLAY_PATH = `${PREFIX}/play`
 const SPEECH_TEXT_PATH = `${PREFIX}/speech-text`
 
-/** Defaults for the local CosyVoice deployment. */
+/** Defaults for the local OmniVoice / CosyVoice-compatible deployment. */
 const DEFAULT_BASE_URL = 'http://127.0.0.1:50000'
+const DEFAULT_LANGUAGE = 'Russian'
 const OPTIONS_TTL_MS = 5 * 60 * 1000
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_SESSION_ID_LENGTH = 200
 const DEFAULT_PREPARE_TIMEOUT_MS = 120000
 const MIN_PREPARE_TIMEOUT_MS = 5000
 const MAX_PREPARE_TIMEOUT_MS = 600000
+// The current session route is used for the helper rewrite, but it waits in
+// silence until the whole rewrite has arrived. By default use the least
+// reasoning effort the model advertises; 'inherit' restores the session level.
+const DEFAULT_PREPARE_REASONING = 'fast'
 // Reasoning models spend part of this completion budget on hidden reasoning.
-// The configured effort is intentionally preserved (it affects the quality of
-// stress and English transcription), so keep enough room for both reasoning
-// and the complete spoken answer. The previous 4096-token cap cut off ordinary
-// answers once reasoning was no longer forced to its minimum.
+// Keep enough room for both reasoning and the complete spoken answer even
+// when the caller explicitly chooses prepareReasoning: 'inherit'.
 const DEFAULT_SPEECH_MAX_TOKENS = 32768
 const MIN_SPEECH_MAX_TOKENS = 256
 const MAX_SPEECH_MAX_TOKENS = 32768
-// CosyVoice3 has no Russian stress control. U+0301 is an ordinary BPE token
-// there, so in actual synthesis it changes stress only unreliably and can also
-// move it to another syllable. Keep explicit marks as an opt-in experiment,
-// never as the default prepared speech.
+// OmniVoice has no documented Russian stress-control format. U+0301 is an
+// ordinary BPE token there, so in actual synthesis it changes stress only
+// unreliably and can also move it to another syllable. Keep explicit marks as
+// an opt-in experiment, never as the default prepared speech.
 const DEFAULT_STRESS_MODE = 'off'
 
 /** Short-lived discovered capabilities, keyed by the configured base URL. */
@@ -74,7 +77,7 @@ class VoiceError extends Error {
  * Normalize the Loader row config. Invalid base URLs fall back to the local
  * deployment instead of taking the Host plugin down.
  * @param {unknown} config - Loader row config.
- * @returns {{baseUrl: string, mode: string, spkId: string, leadSeconds?: number, seed?: number, targetTokens?: number, flowSteps?: number, boundaryOverlapMs?: number, provider?: string, model?: string, prepareTimeoutMs: number, speechMaxTokens: number, stressMode: 'auto'|'all'|'off'}} normalized options.
+ * @returns {{baseUrl: string, mode: string, spkId: string, language: string, leadSeconds?: number, seed?: number, targetTokens?: number, flowSteps?: number, boundaryOverlapMs?: number, provider?: string, model?: string, prepareTimeoutMs: number, prepareReasoning: 'fast'|'inherit', speechMaxTokens: number, stressMode: 'auto'|'all'|'off'}} normalized options.
  */
 export function normalizeConfig(config) {
   const raw = config !== null && typeof config === 'object' ? config : {}
@@ -104,6 +107,10 @@ export function normalizeConfig(config) {
   const hasRoute = provider !== undefined && model !== undefined
   const requestedStressMode = typeof raw.stressMode === 'string' ? raw.stressMode.trim().toLowerCase() : ''
   const stressMode = requestedStressMode === 'auto' || requestedStressMode === 'all' ? requestedStressMode : DEFAULT_STRESS_MODE
+  const prepareReasoning = raw.prepareReasoning === 'inherit' ? 'inherit' : DEFAULT_PREPARE_REASONING
+  // An empty configured value explicitly leaves language selection to the
+  // server; an omitted field selects the plugin's Russian default.
+  const language = typeof raw.language === 'string' ? raw.language.trim() : DEFAULT_LANGUAGE
   const boundedInteger = (value, fallback, min, max) => {
     const numeric = numberOrUndefined(value)
     if (numeric === undefined) return fallback
@@ -113,6 +120,7 @@ export function normalizeConfig(config) {
     baseUrl,
     mode,
     spkId: typeof raw.spkId === 'string' ? raw.spkId.trim() : '',
+    language,
     leadSeconds: numberOrUndefined(raw.leadSeconds),
     seed: numberOrUndefined(raw.seed),
     targetTokens: numberOrUndefined(raw.targetTokens),
@@ -121,6 +129,7 @@ export function normalizeConfig(config) {
     provider: hasRoute ? provider : undefined,
     model: hasRoute ? model : undefined,
     prepareTimeoutMs: boundedInteger(raw.prepareTimeoutMs, DEFAULT_PREPARE_TIMEOUT_MS, MIN_PREPARE_TIMEOUT_MS, MAX_PREPARE_TIMEOUT_MS),
+    prepareReasoning,
     speechMaxTokens: boundedInteger(raw.speechMaxTokens, DEFAULT_SPEECH_MAX_TOKENS, MIN_SPEECH_MAX_TOKENS, MAX_SPEECH_MAX_TOKENS),
     stressMode,
   }
@@ -688,7 +697,7 @@ export function buildSpeechPreparationRequest(sourceText, stressMode = DEFAULT_S
   const stressLines = normalizedStressMode === 'off'
     ? [
         'Не добавляй в текст знаки ударения и не используй диакритические знаки для управления произношением.',
-        'Не обозначай ударение апострофом, заглавными буквами, дефисом, знаком «+», удвоением гласных или другим написанием слова: CosyVoice3 не имеет надёжного управления русским ударением, и такие обозначения только портят произношение.',
+        'Не обозначай ударение апострофом, заглавными буквами, дефисом, знаком «+», удвоением гласных или другим написанием слова: OmniVoice не имеет надёжного управления русским ударением, и такие обозначения только портят произношение.',
         'Пиши русские слова в их обычном написании, не искажай их и не меняй грамматическую форму ради ударения. Если слово или форма с неоднозначным ударением легко заменяется более простым синонимом или перефразировкой, предпочти такой вариант.',
       ]
     : normalizedStressMode === 'all'
@@ -699,7 +708,7 @@ export function buildSpeechPreparationRequest(sourceText, stressMode = DEFAULT_S
         ]
       : [
           'Для русского текста обязательно используй явные знаки ударения там, где синтезатор может ошибиться: в омографах, именах собственных, редких, иностранных и специальных словах, а также при любой неуверенности в ударном гласном.',
-          'Явное ударение передавай только знаком U+0301 COMBINING ACUTE ACCENT сразу после ударной русской гласной: «за\u0301мок» и «замо\u0301к» — ударение меняет смысл; «Москва\u0301». Не расставляй знаки механически в каждом слове: CosyVoice3 не обучался русским ударениям как отдельному управляющему формату, и перегрузка знаками ухудшает произношение. Не ставь знак в односложных словах и после буквы «ё», не используй апостроф, дефис, знак «+», заглавные буквы, другие символы или пояснения в скобках; скобки допустимы только для английского оригинала после русской передачи.',
+          'Явное ударение передавай только знаком U+0301 COMBINING ACUTE ACCENT сразу после ударной русской гласной: «за\u0301мок» и «замо\u0301к» — ударение меняет смысл; «Москва\u0301». Не расставляй знаки механически в каждом слове: OmniVoice не обучался русским ударениям как отдельному управляющему формату, и перегрузка знаками ухудшает произношение. Не ставь знак в односложных словах и после буквы «ё», не используй апостроф, дефис, знак «+», заглавные буквы, другие символы или пояснения в скобках; скобки допустимы только для английского оригинала после русской передачи.',
           'В русской передаче английского слова ставь ударение знаком U+0301, если можешь ошибиться в его месте.',
         ]
   const englishExamples = normalizedStressMode === 'off'
@@ -718,11 +727,13 @@ export function buildSpeechPreparationRequest(sourceText, stressMode = DEFAULT_S
     'Передай в устном тексте всё содержание исходного ответа: каждый абзац, каждый пункт списка, все числа, имена, даты, условия, примеры и выводы.',
     'Не сокращай и не опускай подробности, даже если ответ длинный. Меняй только форму изложения: оформляй мысли связной речью, перечисляй пункты словами, не зачитывая маркеры.',
     'Пиши так, как естественно звучит речь: полными предложениями, без списков, таблиц, кода, ссылок, URL, сносок, эмодзи и разметки.',
+    'Все числа, даты, время, проценты, денежные суммы, единицы измерения и десятичные дроби записывай словами в правильной падежной форме. Не оставляй в произносимой части цифры: «одна целая пять десятых», «двадцать пятое декабря две тысячи двадцать шестого года», «двадцать пять градусов».',
+    'Не используй сокращения и аббревиатуры вроде «г.», «ул.», «д.», «т. е.», «и т. д.», «руб.», «тыс.»: раскрывай их полностью словами. Это нужно и для правильного чтения, и потому что планировщик синтезатора иначе может принять точку сокращения за конец реплики.',
     'Пиши с литературной, правильной пунктуацией: ставь запятые в придаточных предложениях, вводных словах, обращениях, перечислениях и обособленных оборотах; тире — между подлежащим и сказуемым или частями предложения; двоеточие — перед перечислением или пояснением.',
     'Каждое предложение завершай точкой, вопросительным или восклицательным знаком. Не оставляй в конце предложения, абзаца или пункта запятую, двоеточие, точку с запятой или тире.',
     'Пиши короткими законченными предложениями: одна мысль — одно предложение, обычно не длиннее двенадцати–восемнадцати слов. Длинные периоды исходного ответа дели на несколько отдельных предложений. Не склеивай несколько пунктов списка в одно предложение через запятые.',
     'Не используй многоточие, квадратные и фигурные скобки, косую черту, вертикальную черту, звёздочки, подчёркивания, решётку, маркеры списков и другие символы Markdown. Круглые скобки используй только для английского оригинала после русской передачи, как указано выше. Кавычки используй только для прямой цитаты или названия, а где можно — перестрой фразу без них.',
-    'Знаки препинания ставь вплотную к предыдущему слову, а после них — ровно один пробел. Не разделяй точкой части одного числа: десятичные дроби пиши через запятую («1,5») или словами, версии и даты — словами либо без лишних точек.',
+    'Знаки препинания ставь вплотную к предыдущему слову, а после них — ровно один пробел. Числа, версии и даты пиши словами, как указано выше, а не цифрами и не через точку или запятую.',
     'Каждый абзац отделяй одним переносом строки и заканчивай его законченным предложением с точкой, вопросительным или восклицательным знаком. Перед ответом мысленно перечитай текст и исправь пропущенные или лишние знаки препинания.',
     'Смысл любых сведений в коде, таблице или ссылке обязательно передай словами; не зачитывай синтаксис и адреса.',
     'Не начинай со слов «Вот текст» и не упоминай процесс подготовки.',
@@ -829,20 +840,35 @@ export async function prepareSpeechForSynthesis(ctx, config, sourceText, session
   try {
     let stream
     if (typeof llm.prepareCall === 'function') {
-      // Keep the route's configured reasoning effort. Forcing the least (often
-      // disabled) effort here saved tokens but could degrade stress choices
-      // and completeness of the prepared text.
+      // The user waits in silence for this second full rewrite. By default
+      // pick the least effort the model advertises; prepareReasoning: 'inherit'
+      // restores the route's own effort for callers that prefer its quality.
       const call = await llm.prepareCall(
         { provider: route.provider, model: route.model, maxTokens: config.speechMaxTokens },
         deadline.signal,
-        (controls) => controls,
+        (controls, model) => {
+          if (config.prepareReasoning === 'inherit') return controls
+          const least = model?.reasoning?.efforts?.[0]
+          return least === undefined ? controls : { ...controls, reasoningEffort: least.id }
+        },
       )
       stream = call.stream({ ...call.config, system, messages, signal: deadline.signal })
     } else {
+      let reasoningEffort
+      if (config.prepareReasoning !== 'inherit' && typeof llm.resolveModelInfo === 'function') {
+        try {
+          const info = await llm.resolveModelInfo(route.provider, route.model, deadline.signal)
+          const least = info?.reasoning?.efforts?.[0]
+          if (least !== undefined) reasoningEffort = least.id
+        } catch {
+          // No capability metadata is available; keep the adapter default.
+        }
+      }
       stream = llm.stream({
         provider: route.provider,
         model: route.model,
         maxTokens: config.speechMaxTokens,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         system,
         messages,
         signal: deadline.signal,
@@ -1057,10 +1083,14 @@ function chooseMode(options, requested) {
   const offered = Array.isArray(options?.modes)
     ? options.modes.map((item) => item !== null && typeof item === 'object' ? item.value : item).filter((item) => typeof item === 'string')
     : []
-  if (offered.includes(requested)) return requested
+  // The plugin sends only prepared text and a saved voice; it has no UI for
+  // uploading a reference clip + instruction text, so instruct2 is not usable.
+  const compatible = ['zero_shot', 'cross_lingual']
+  if (compatible.includes(requested) && offered.includes(requested)) return requested
   if (offered.includes('zero_shot')) return 'zero_shot'
-  if (offered.length > 0) return offered[0]
-  throw new VoiceError('TTS_PROTOCOL', 'Сервис озвучки не сообщил доступных режимов синтеза.')
+  const fallback = offered.find((mode) => compatible.includes(mode))
+  if (fallback !== undefined) return fallback
+  throw new VoiceError('TTS_PROTOCOL', 'Сервис озвучки не сообщил совместимого режима синтеза.')
 }
 
 /**
@@ -1076,6 +1106,22 @@ function chooseVoice(options, configured) {
   if (saved !== undefined) return saved
   const pretrained = Array.isArray(options?.pretrained_voices) ? options.pretrained_voices.find((voice) => typeof voice === 'string' && voice !== '') : undefined
   return pretrained ?? ''
+}
+
+/**
+ * Whether the service advertises the configured synthesis language. Older
+ * CosyVoice options have no `languages` list, so the field is then omitted.
+ * @param {any} options - response from /longform/options.
+ * @param {string} language - configured language name or code.
+ * @returns {boolean} true if the language field can be sent safely.
+ */
+function offersLanguage(options, language) {
+  if (typeof language !== 'string' || language.trim() === '') return false
+  const offered = Array.isArray(options?.languages) ? options.languages : []
+  const aliases = { ru: 'russian', russian: 'russian', en: 'english', english: 'english', zh: 'chinese', chinese: 'chinese' }
+  const lowered = language.trim().toLowerCase()
+  const wanted = aliases[lowered] ?? lowered
+  return offered.some((item) => typeof item === 'string' && item.trim().toLowerCase() === wanted)
 }
 
 /**
@@ -1095,6 +1141,7 @@ export function buildSessionForm(text, options, config) {
   form.append('tts_text', text)
   form.append('mode', mode)
   if (voice !== '') form.append('spk_id', voice)
+  if (offersLanguage(options, config.language)) form.append('language', config.language.trim())
   const appendNumber = (field, value) => {
     if (value === undefined || value === null || value === '') return
     const numeric = Number(value)

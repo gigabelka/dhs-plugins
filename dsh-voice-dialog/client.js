@@ -5,12 +5,12 @@
  * above the composer for failures). Clicking the speaker turns on voice mode
  * for the open Session: the Host's event stream announces normally completed
  * final answers, this page asks the Host to prepare a separate text for speech,
- * and only its fully arrived `speech-ready` event starts CosyVoice synthesis.
+ * and only its fully arrived `speech-ready` event starts speech synthesis.
  * The original answer is never the synthesized text. Nothing is synthesized
  * from partial streams, tool output, reasoning blocks or aborted turns.
  * On demand, a separate document-portaled window shows the prepared text with
  * Russian transcriptions of English words, followed by the Latin originals in
- * parentheses. Those annotations are muted and are not sent to CosyVoice. Any
+ * parentheses. Those annotations are muted and are not sent to the synthesizer. Any
  * explicit stress marks are highlighted; the default sends none because the
  * synthesizer has no reliable Russian stress control.
  *
@@ -94,12 +94,12 @@ window.__ModuleLoader__.load({
       textOpen: 'Synthesizer text',
       textOpenLabel: 'Show the prepared text and its unpronounced English originals',
       textWindowTitle: 'Text for synthesis',
-      textWindowDescription: 'Prepared text for reading. English words are written as Russian pronunciation; their original spelling in parentheses is not sent to CosyVoice.',
+      textWindowDescription: 'Prepared text for reading. English words are written as Russian pronunciation; their original spelling in parentheses is not sent to the synthesizer.',
       textLoading: 'Loading the text…',
       textPreparing: 'Preparing text for the new answer…',
       textStats: 'Characters: {chars} · stress marks: {marks}',
       textLegend: 'Stressed vowels are highlighted. Stress is written as a vowel followed by U+0301: за\u0301мок, замо\u0301к.',
-      textLegendPlain: 'Parenthesized English originals are shown for reference only and are not sent to CosyVoice. No stress marks are added: CosyVoice has no reliable Russian stress control.',
+      textLegendPlain: 'Parenthesized English originals are shown for reference only and are not sent to the synthesizer. No stress marks are added: OmniVoice has no reliable Russian stress control.',
       textAnnotationHint: 'Reference only: the speech service does not pronounce this English original.',
       textCopy: 'Copy text',
       textCopied: 'Copied',
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
       textPreparing: 'Готовлю текст для нового ответа…',
       textStats: 'Символов: {chars} · знаков ударения: {marks}',
       textLegend: 'Ударная гласная подсвечена. Ударение записано знаком U+0301 сразу после гласной: за\u0301мок, замо\u0301к.',
-      textLegendPlain: 'Английские оригиналы в скобках показаны только для справки и в CosyVoice не отправляются. Знаки ударения не добавляются: надёжного управления русским ударением у CosyVoice нет.',
+      textLegendPlain: 'Английские оригиналы в скобках показаны только для справки и в синтезатор не отправляются. Знаки ударения не добавляются: надёжного управления русским ударением у OmniVoice нет.',
       textAnnotationHint: 'Только для справки: синтезатор этот английский оригинал не произносит.',
       textCopy: 'Копировать текст',
       textCopied: 'Скопировано',
@@ -216,12 +216,12 @@ window.__ModuleLoader__.load({
       textOpen: '合成文本',
       textOpenLabel: '显示准备好的文本及不朗读的英文原词',
       textWindowTitle: '用于合成的文本',
-      textWindowDescription: '用于朗读的准备文本。英文单词按俄语读音书写，括号中的英文原词不会发送给 CosyVoice。',
+      textWindowDescription: '用于朗读的准备文本。英文单词按俄语读音书写，括号中的英文原词不会发送给语音合成器。',
       textLoading: '正在加载文本…',
       textPreparing: '正在为新回复准备文本…',
       textStats: '字符数：{chars} · 重音标记：{marks}',
       textLegend: '重读元音已高亮。重音写作元音后跟 U+0301：за\u0301мок, замо\u0301к。',
-      textLegendPlain: '括号中的英文原词仅供查看，不会发送给 CosyVoice。不添加重音标记，因为 CosyVoice 没有可靠的俄语重音控制。',
+      textLegendPlain: '括号中的英文原词仅供查看，不会发送给语音合成器。不添加重音标记，因为 OmniVoice 没有可靠的俄语重音控制。',
       textAnnotationHint: '仅供参考：语音合成器不会朗读这个英文原词。',
       textCopy: '复制文本',
       textCopied: '已复制',
