@@ -1,5 +1,5 @@
 # Voice dialogue: one speaker beside the composer microphone plus a local
-# CosyVoice long-form streaming client, with an on-demand separate window that
+# OmniVoice (CosyVoice-compatible long-form API) streaming client, with a separate window that
 # shows the prepared text, its Russian transcription of English terms and the
 # original English spelling in parentheses (not spoken). Override these fields
 # in this bundle's row if your service runs at another address or uses another
@@ -11,7 +11,12 @@
         baseUrl: http://127.0.0.1:50000
         mode: zero_shot
         spkId: ''
+        language: Russian
         leadSeconds: 90
-        # CosyVoice3 has no reliable Russian stress control; explicit marks are
-        # an opt-in experiment (auto/all), not the default.
+        # The helper rewrite runs before the user hears anything; use its
+        # least advertised reasoning effort. Set inherit to keep session effort.
+        prepareReasoning: fast
+        # OmniVoice has no reliable Russian stress control; explicit marks are
+        # an opt-in experiment (auto/all), not the default. Leave flowSteps
+        # unset to use the adaptive first-segment-fast / 32-step decoding.
         stressMode: off

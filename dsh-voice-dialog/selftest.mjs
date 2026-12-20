@@ -1,6 +1,6 @@
 // Offline contract tests for the voice dialogue Host half.
 // Run: node selftest.mjs
-// Live CosyVoice smoke test: node selftest.mjs --live
+// Live long-form smoke test: node selftest.mjs --live
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
@@ -330,7 +330,7 @@ test('builds a dedicated speech-preparation prompt and resolves the session mode
   assert.match(request.system, /Каждое предложение завершай точкой/)
   assert.match(request.system, /короткими законченными предложениями/)
   assert.match(request.system, /Не используй многоточие/)
-  assert.match(request.system, /десятичные дроби пиши через запятую/)
+  assert.match(request.system, /десятичные дроби записывай словами/)
   assert.match(request.system, /произносятся именно по-английски/, 'English terms use Russian pronunciation, not letter-by-letter reading')
   assert.match(request.system, /браузер \(browser\)/)
   assert.match(request.system, /кэш \(cache\)/)
@@ -419,7 +419,7 @@ await asyncTest('prepares a separate cleaned text and resolves only after a clea
   assert.notEqual(prepared.spokenText, speechText('Исходный **ответ** с [ссылкой](https://example.com).'))
 })
 
-await asyncTest('uses the prepared-call path, keeps the configured reasoning effort and accepts block-end text', async () => {
+await asyncTest('uses the prepared-call path, picks the least advertised reasoning effort by default and accepts block-end text', async () => {
   let prepareSeen
   let streamSeen
   const ctx = {
@@ -454,9 +454,50 @@ await asyncTest('uses the prepared-call path, keeps the configured reasoning eff
   assert.equal(prepareSeen.provider, 'p')
   assert.equal(prepareSeen.model, 'm')
   assert.equal(prepareSeen.maxTokens, 900)
-  assert.equal(streamSeen.reasoningEffort, 'medium', 'the preparation must not downgrade reasoning to the least level')
+  assert.equal(streamSeen.reasoningEffort, 'minimal', 'the silent helper wait must use the least advertised reasoning effort')
   assert.equal(streamSeen.temperature, 0.2)
   assert.equal(streamSeen.maxTokens, 900)
+
+  streamSeen = undefined
+  const inherited = await prepareSpeechForSynthesis(
+    ctx,
+    normalizeConfig({ provider: 'p', model: 'm', speechMaxTokens: 900, prepareReasoning: 'inherit' }),
+    'Что-то в коде.',
+    's1',
+    new AbortController().signal,
+  )
+  assert.equal(inherited.text, 'Целый устный текст.')
+  assert.equal(streamSeen.reasoningEffort, 'medium', 'prepareReasoning: inherit restores the session effort')
+})
+
+await asyncTest('the plain stream path also selects the least reasoning effort when model metadata is available', async () => {
+  let streamSeen
+  const ctx = {
+    get(name) {
+      if (name !== 'llm') return undefined
+      return {
+        async resolveModelInfo() {
+          return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }
+        },
+        stream(options) {
+          streamSeen = options
+          return (async function* () {
+            yield { type: 'text-delta', text: 'Готовый текст.' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+  }
+  const prepared = await prepareSpeechForSynthesis(
+    ctx,
+    normalizeConfig({ provider: 'p', model: 'm' }),
+    'Ответ.',
+    's1',
+    new AbortController().signal,
+  )
+  assert.equal(prepared.spokenText, 'Готовый текст.')
+  assert.equal(streamSeen.reasoningEffort, 'low')
 })
 
 await asyncTest('normalizes stress marks in the prepared text and passes the configured stress mode to the model', async () => {
@@ -564,6 +605,7 @@ test('normalizes config and discovers the WebSocket URL without hard-coded voice
     baseUrl: 'http://127.0.0.1:50000',
     mode: 'instruct2',
     spkId: 'saved',
+    language: 'Russian',
     leadSeconds: undefined,
     seed: undefined,
     targetTokens: undefined,
@@ -572,14 +614,19 @@ test('normalizes config and discovers the WebSocket URL without hard-coded voice
     provider: undefined,
     model: undefined,
     prepareTimeoutMs: 120000,
+    prepareReasoning: 'fast',
     speechMaxTokens: 32768,
     stressMode: 'off',
   })
   assert.equal(normalizeConfig({ seed: '42' }).seed, 42)
+  assert.equal(normalizeConfig({ language: ' ru ' }).language, 'ru')
+  assert.equal(normalizeConfig({ language: '' }).language, '', 'an explicit empty language lets the server choose its language mode')
   assert.equal(normalizeConfig({ stressMode: 'ALL' }).stressMode, 'all')
   assert.equal(normalizeConfig({ stressMode: 'off' }).stressMode, 'off')
   assert.equal(normalizeConfig({ stressMode: 'auto' }).stressMode, 'auto')
   assert.equal(normalizeConfig({ stressMode: 'unknown' }).stressMode, 'off')
+  assert.equal(normalizeConfig({ prepareReasoning: 'inherit' }).prepareReasoning, 'inherit')
+  assert.equal(normalizeConfig({ prepareReasoning: 'unknown' }).prepareReasoning, 'fast')
   assert.equal(normalizeConfig({ provider: 'only-provider' }).provider, undefined, 'a route needs both provider and model')
   const boundedRoute = normalizeConfig({
     provider: '  custom ', model: ' custom-model ', prepareTimeoutMs: '1', speechMaxTokens: 99999999,
@@ -640,6 +687,56 @@ test('builds a synthesis form containing only cleaned text and synthesis setting
 
   const noSampling = buildSessionForm('Текст.', { ...options, sampling_supported: false }, normalizeConfig({}))
   assert.equal(Object.fromEntries([...noSampling.form.entries()]).top_p, undefined)
+})
+
+test('uses the OmniVoice capability profile without CosyVoice-only fields', () => {
+  const options = {
+    modes: [{ value: 'zero_shot' }, { value: 'cross_lingual' }, { value: 'instruct2' }],
+    saved_voices: ['test6'],
+    default_voice: 'test6',
+    pretrained_voices: [],
+    languages: ['English', 'Russian'],
+    sampling_supported: false,
+    defaults: {
+      seed: null,
+      flow_steps: null,
+      target_tokens: 120,
+      boundary_overlap_ms: 10,
+      sampling: {},
+    },
+    steps: { default: 32, fast: 16 },
+  }
+  const adaptive = Object.fromEntries([
+    ...buildSessionForm('Проверка.', options, normalizeConfig({ leadSeconds: 90 })).form.entries(),
+  ])
+  assert.equal(adaptive.language, 'Russian')
+  assert.equal(adaptive.target_tokens, '120')
+  assert.equal(adaptive.boundary_overlap_ms, '10')
+  assert.equal(adaptive.flow_steps, undefined, 'omitting flow_steps keeps OmniVoice adaptive 32 -> 16 steps')
+  assert.equal(adaptive.top_p, undefined)
+  assert.equal(adaptive.top_k, undefined)
+  assert.equal(adaptive.win_size, undefined)
+  assert.equal(adaptive.tau_r, undefined)
+
+  const fixed = Object.fromEntries([
+    ...buildSessionForm('Проверка.', options, normalizeConfig({ language: 'ru', flowSteps: 16 })).form.entries(),
+  ])
+  assert.equal(fixed.flow_steps, '16')
+  assert.equal(fixed.language, 'ru')
+
+  const unavailable = Object.fromEntries([
+    ...buildSessionForm('Проверка.', { ...options, languages: ['English'] }, normalizeConfig({})).form.entries(),
+  ])
+  assert.equal(unavailable.language, undefined, 'never send a language the server does not advertise')
+  assert.throws(
+    () => buildSessionForm('Проверка.', { ...options, modes: [{ value: 'instruct2' }] }, normalizeConfig({})),
+    /совместимого режима/,
+    'do not select a mode that needs an uploaded clip and instruction text',
+  )
+  assert.match(buildSpeechPreparationRequest('Ответ.').system, /числа, даты, время, проценты/)
+  assert.match(buildSpeechPreparationRequest('Ответ.').system, /Не используй сокращения и аббревиатуры/)
+  assert.match(buildSpeechPreparationRequest('Ответ.').system, /OmniVoice не имеет надёжного управления русским ударением/)
+  assert.equal(buildSpeechPreparationRequest('Ответ пока не проверен.').system.includes('CosyVoice3'), false)
 })
 
 await asyncTest('createSpeechSession discovers options once, posts only the text, and returns stream details', async () => {
@@ -738,7 +835,7 @@ await asyncTest('client source registers both slots, the private API and the Web
 })
 
 if (process.argv.includes('--live')) {
-  await asyncTest('live CosyVoice long-form stream returns PCM and done', async () => {
+  await asyncTest('live long-form stream returns PCM and done', async () => {
     assert.equal(typeof WebSocket, 'function', 'Node 24+ built-in WebSocket is required for --live')
     clearOptionsCache()
     const config = normalizeConfig({ baseUrl: 'http://127.0.0.1:50000' })
