@@ -33,7 +33,12 @@ const MAX_SESSION_ID_LENGTH = 200
 const DEFAULT_PREPARE_TIMEOUT_MS = 120000
 const MIN_PREPARE_TIMEOUT_MS = 5000
 const MAX_PREPARE_TIMEOUT_MS = 600000
-const DEFAULT_SPEECH_MAX_TOKENS = 4096
+// Reasoning models spend part of this completion budget on hidden reasoning.
+// The configured effort is intentionally preserved (it affects the quality of
+// stress and English transcription), so keep enough room for both reasoning
+// and the complete spoken answer. The previous 4096-token cap cut off ordinary
+// answers once reasoning was no longer forced to its minimum.
+const DEFAULT_SPEECH_MAX_TOKENS = 32768
 const MIN_SPEECH_MAX_TOKENS = 256
 const MAX_SPEECH_MAX_TOKENS = 32768
 // CosyVoice3 has no Russian stress control. U+0301 is an ordinary BPE token

@@ -292,7 +292,7 @@ try {
   const firstModel = llmStreams[0]
   assert.equal(firstModel.options.provider, 'fake-provider')
   assert.equal(firstModel.options.model, 'fake-speech-model')
-  assert.equal(firstModel.options.maxTokens, 4096)
+  assert.equal(firstModel.options.maxTokens, 32768)
   assert.equal(Object.hasOwn(firstModel.options, 'tools'), false, 'the preparation model gets no tools')
   assert.match(firstModel.options.system, /синтеза/)
   assert.match(firstModel.options.system, /U\+0301/, 'the preparation request asks for explicit CosyVoice3 stress marks')

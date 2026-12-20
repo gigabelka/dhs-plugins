@@ -572,7 +572,7 @@ test('normalizes config and discovers the WebSocket URL without hard-coded voice
     provider: undefined,
     model: undefined,
     prepareTimeoutMs: 120000,
-    speechMaxTokens: 4096,
+    speechMaxTokens: 32768,
     stressMode: 'off',
   })
   assert.equal(normalizeConfig({ seed: '42' }).seed, 42)
