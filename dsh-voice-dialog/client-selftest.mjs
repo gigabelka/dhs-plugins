@@ -18,7 +18,7 @@ let copiedViewerText = null
 let speechTextErrorCount = 0
 let gateNextSpeechText = false
 let releaseSpeechTextGate = null
-const viewerTextForSeq = (seq) => `Текст ответа ${seq}: за\u0301мок и замо\u0301к.`
+const viewerTextForSeq = (seq) => `Текст ответа ${seq}: браузер (browser), за\u0301мок и замо\u0301к.`
 
 class FakeAudioContext {
   constructor() {
@@ -204,7 +204,18 @@ const sandbox = {
         throw new Error('viewer network failure')
       }
       const text = viewerTextForSeq(seq)
-      return { ok: true, status: 200, json: async () => ({ ok: true, seq, chars: text.length, text }) }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          seq,
+          chars: text.length,
+          spokenChars: text.replace(' (browser)', '').length,
+          text,
+          spokenText: text.replace(' (browser)', ''),
+        }),
+      }
     }
     throw new Error('unexpected fetch ' + url)
   },
@@ -386,6 +397,10 @@ assert.equal(gatherText(paperNode.props.children), viewerTextForSeq(2), 'highlig
 let marks = collectRendered(paperNode.props.children).filter((node) => typeof node.props?.className === 'string' && node.props.className.includes('dsh-voice-text-mark'))
 assert.equal(marks.length, 2)
 assert.deepEqual(marks.map(gatherText), ['а\u0301', 'о\u0301'])
+const annotations = collectRendered(paperNode.props.children).filter((node) => typeof node.props?.className === 'string' && node.props.className.includes('dsh-voice-text-annotation'))
+assert.equal(annotations.length, 1, 'the parenthesized English original is marked as a non-spoken annotation')
+assert.equal(gatherText(annotations[0]), '(browser)')
+assert.equal(annotations[0].props.title, 'textAnnotationHint')
 assert.equal(viewerNodes.some((node) => node.props?.['data-dsh-voice-text-copy'] !== undefined), true, 'the window offers copying the exact text')
 assert.equal(viewerNodes.some((node) => node.props?.['data-dsh-voice-text-close'] !== undefined), true, 'the window has an explicit close control')
 const copyStatusNode = viewerNodes.find((node) => node.props?.['data-dsh-voice-text-copy-status'] !== undefined)

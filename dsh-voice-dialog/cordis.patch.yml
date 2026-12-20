@@ -1,7 +1,8 @@
 # Voice dialogue: one speaker beside the composer microphone plus a local
 # CosyVoice long-form streaming client, with an on-demand separate window that
-# shows the exact prepared text and its stress marks. Override these fields in
-# this bundle's row if your service runs at another address or uses another
+# shows the prepared text, its Russian transcription of English terms and the
+# original English spelling in parentheses (not spoken). Override these fields
+# in this bundle's row if your service runs at another address or uses another
 # saved voice.
 - insert:
     - id: voice-dialog
@@ -11,4 +12,6 @@
         mode: zero_shot
         spkId: ''
         leadSeconds: 90
-        stressMode: auto
+        # CosyVoice3 has no reliable Russian stress control; explicit marks are
+        # an opt-in experiment (auto/all), not the default.
+        stressMode: off

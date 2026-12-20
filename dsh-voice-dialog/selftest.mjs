@@ -5,11 +5,13 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   assistantTextBlocks,
+  buildPreparedSpeech,
   buildSpeechPreparationRequest,
   buildSessionForm,
   buildWebSocketUrl,
   clearOptionsCache,
   createSpeechSession,
+  englishAnnotationRanges,
   findFinalForTurn,
   findLatestFinal,
   normalizeConfig,
@@ -18,6 +20,8 @@ import {
   prepareSpeechForSynthesis,
   resolveSpeechRoute,
   speechText,
+  spokenSpeechText,
+  stripSpeechStress,
 } from './index.js'
 
 let passed = 0
@@ -68,6 +72,37 @@ test('normalizes common Russian stress spellings to vowel plus U+0301', () => {
   assert.equal(normalizeSpeechStress('сло\u0301\u0301во, с\u0301лово, ё\u0301лка'), 'сло\u0301во, слово, ёлка')
   assert.equal(normalizeSpeechStress('два+один, 2+один, C++ и cafe\u0301'), 'два+один, 2+один, C++ и cafe\u0301')
   assert.equal(normalizeSpeechStress('сло\u0301во'), 'сло\u0301во')
+})
+
+test('keeps English originals in the displayed prepared text and removes only their annotations from the spoken text', () => {
+  const raw = 'Откройте браузер (browser) и запустите деплой (deploy). '
+    + 'Проверьте C++ (C++), HTTP/2 (HTTP/2), e-mail (e-mail) и версию v2.0 (v2.0). '
+    + 'Это вариант (a (nested) English) тоже не читается.'
+  const prepared = buildPreparedSpeech(raw)
+  assert.equal(prepared.text, 'Откройте браузер (browser) и запустите деплой (deploy). '
+    + 'Проверьте C++ (C++), HTTP/2 (HTTP/2), e-mail (e-mail) и версию v2,0 (v2.0). '
+    + 'Это вариант (a (nested) English) тоже не читается.')
+  assert.equal(prepared.spokenText, 'Откройте браузер и запустите деплой. '
+    + 'Проверьте C++, HTTP/2, e-mail и версию v2,0. '
+    + 'Это вариант тоже не читается.')
+  assert.deepEqual(prepared.annotations, [
+    '(browser)', '(deploy)', '(C++)', '(HTTP/2)', '(e-mail)', '(v2.0)', '(a (nested) English)',
+  ])
+  assert.equal(prepared.spokenText.includes('(browser)'), false)
+  assert.equal(prepared.spokenText.includes('HTTP/2)'), false)
+  assert.equal(prepared.spokenText.includes('nested'), false)
+})
+
+test('does not put Russian stress into English annotations and preserves their exact spelling', () => {
+  const auto = buildPreparedSpeech('В за\u0301мке стоит замо\u0301к, а бра\u0301узер (cafe\u0301 browser) откры\u0301т.', 'auto')
+  assert.equal(auto.text, 'В за\u0301мке стоит замо\u0301к, а бра\u0301узер (cafe\u0301 browser) откры\u0301т.')
+  assert.equal(auto.spokenText, 'В за\u0301мке стоит замо\u0301к, а бра\u0301узер откры\u0301т.')
+  const off = buildPreparedSpeech('В за\u0301мке стоит замо\u0301к, бра\u0301узер (browser) открыт.', 'off')
+  assert.equal(off.text, 'В замке стоит замок, браузер (browser) открыт.')
+  assert.equal(off.spokenText, 'В замке стоит замок, браузер открыт.')
+  assert.equal(stripSpeechStress('за\u0301мок, замо\u0301к и cafe\u0301'), 'замок, замок и cafe\u0301')
+  assert.equal(spokenSpeechText('Слово (word), следующее (next).'), 'Слово, следующее.')
+  assert.deepEqual(englishAnnotationRanges('Слово (word) и (браузер).'), [{ start: 6, end: 12 }])
 })
 
 test('normalizes punctuation of prepared speech text without touching words or stress marks', () => {
@@ -296,13 +331,23 @@ test('builds a dedicated speech-preparation prompt and resolves the session mode
   assert.match(request.system, /короткими законченными предложениями/)
   assert.match(request.system, /Не используй многоточие/)
   assert.match(request.system, /десятичные дроби пиши через запятую/)
-  assert.match(request.system, /U\+0301/)
-  assert.match(request.system, /за\u0301мок/)
-  assert.match(request.system, /замо\u0301к/)
-  assert.match(request.system, /омографах/)
-  assert.match(request.system, /Не расставляй знаки механически/)
+  assert.match(request.system, /произносятся именно по-английски/, 'English terms use Russian pronunciation, not letter-by-letter reading')
+  assert.match(request.system, /браузер \(browser\)/)
+  assert.match(request.system, /кэш \(cache\)/)
+  assert.match(request.system, /скобки с английским оригиналом/i)
+  assert.match(request.system, /этот английский текст не произносится/i)
+  assert.match(request.system, /Не добавляй.*знаки ударения/)
+  assert.doesNotMatch(request.system, /U\+0301/, 'the default preparation must not request unsupported stress marks')
+  assert.doesNotMatch(request.system, /за\u0301мок/)
   const allStress = buildSpeechPreparationRequest('Замок.', 'ALL')
   assert.match(allStress.system, /в каждом многосложном русском слове/)
+  assert.match(allStress.system, /U\+0301/)
+  assert.match(allStress.system, /за\u0301мок/)
+  assert.match(allStress.system, /бра\u0301узер \(browser\)/)
+  const autoStress = buildSpeechPreparationRequest('Замок.', 'auto')
+  assert.match(autoStress.system, /омографах/)
+  assert.match(autoStress.system, /Не расставляй знаки механически/)
+  assert.match(autoStress.system, /U\+0301/)
   const noStress = buildSpeechPreparationRequest('Замок.', 'off')
   assert.match(noStress.system, /Не добавляй в текст знаки ударения/)
   assert.doesNotMatch(noStress.system, /U\+0301/)
@@ -369,11 +414,12 @@ await asyncTest('prepares a separate cleaned text and resolves only after a clea
   assert.equal(Object.hasOwn(calls[0], 'tools'), false, 'the auxiliary call has no tools')
   release()
   const prepared = await pending
-  assert.equal(prepared, 'Вот готовый текст.', 'reasoning deltas are excluded and markup is cleaned')
-  assert.notEqual(prepared, speechText('Исходный **ответ** с [ссылкой](https://example.com).'))
+  assert.equal(prepared.text, 'Вот готовый текст.', 'reasoning deltas are excluded and markup is cleaned')
+  assert.equal(prepared.spokenText, 'Вот готовый текст.')
+  assert.notEqual(prepared.spokenText, speechText('Исходный **ответ** с [ссылкой](https://example.com).'))
 })
 
-await asyncTest('uses the prepared-call path with the least reasoning effort and block-end text', async () => {
+await asyncTest('uses the prepared-call path, keeps the configured reasoning effort and accepts block-end text', async () => {
   let prepareSeen
   let streamSeen
   const ctx = {
@@ -382,7 +428,10 @@ await asyncTest('uses the prepared-call path with the least reasoning effort and
       return {
         async prepareCall(config, _signal, configure) {
           prepareSeen = config
-          const controls = configure({ temperature: 0.2, maxTokens: config.maxTokens }, { reasoning: { efforts: [{ id: 'minimal' }, { id: 'high' }] } })
+          const controls = configure(
+            { temperature: 0.2, maxTokens: config.maxTokens, reasoningEffort: 'medium' },
+            { reasoning: { efforts: [{ id: 'minimal' }, { id: 'medium' }, { id: 'high' }] } },
+          )
           return {
             config: { ...config, ...controls },
             stream(options) {
@@ -400,11 +449,12 @@ await asyncTest('uses the prepared-call path with the least reasoning effort and
   }
   const config = normalizeConfig({ provider: 'p', model: 'm', speechMaxTokens: 900 })
   const prepared = await prepareSpeechForSynthesis(ctx, config, 'Что-то в коде.', 's1', new AbortController().signal)
-  assert.equal(prepared, 'Целый устный текст.')
+  assert.equal(prepared.text, 'Целый устный текст.')
+  assert.equal(prepared.spokenText, 'Целый устный текст.')
   assert.equal(prepareSeen.provider, 'p')
   assert.equal(prepareSeen.model, 'm')
   assert.equal(prepareSeen.maxTokens, 900)
-  assert.equal(streamSeen.reasoningEffort, 'minimal')
+  assert.equal(streamSeen.reasoningEffort, 'medium', 'the preparation must not downgrade reasoning to the least level')
   assert.equal(streamSeen.temperature, 0.2)
   assert.equal(streamSeen.maxTokens, 900)
 })
@@ -427,7 +477,8 @@ await asyncTest('normalizes stress marks in the prepared text and passes the con
   }
   const config = normalizeConfig({ provider: 'p', model: 'm', stressMode: 'all' })
   const prepared = await prepareSpeechForSynthesis(ctx, config, 'Замок.', 's1', new AbortController().signal)
-  assert.equal(prepared, 'В за\u0301мке стоял замо\u0301к.')
+  assert.equal(prepared.text, 'В за\u0301мке стоял замо\u0301к.')
+  assert.equal(prepared.spokenText, 'В за\u0301мке стоял замо\u0301к.')
   assert.match(streamSeen.system, /в каждом многосложном русском слове/)
   assert.match(streamSeen.system, /U\+0301/)
 })
@@ -447,7 +498,42 @@ await asyncTest('normalizes punctuation after cleaning and before caching the pr
     },
   }
   const prepared = await prepareSpeechForSynthesis(ctx, normalizeConfig({ provider: 'p', model: 'm' }), 'Замок.', 's1', new AbortController().signal)
-  assert.equal(prepared, 'В за\u0301мке стоял замо\u0301к. Цена 1,5 рубля, версия 2.0.1.')
+  assert.equal(prepared.text, 'В замке стоял замок. Цена 1,5 рубля, версия 2.0.1.')
+  assert.equal(prepared.spokenText, prepared.text)
+})
+
+await asyncTest('normalizes an English annotated preparation and sends only the annotation-free spoken form', async () => {
+  const ctx = {
+    get(name) {
+      if (name !== 'llm') return undefined
+      return {
+        stream() {
+          return (async function* () {
+            yield { type: 'text-delta', text: 'Откро́йте бра́узер (browser) и запусти́те C++ (C++).' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+  }
+  const prepared = await prepareSpeechForSynthesis(
+    ctx,
+    normalizeConfig({ provider: 'p', model: 'm', stressMode: 'auto' }),
+    'Откройте браузер и запустите C++.',
+    's1',
+    new AbortController().signal,
+  )
+  assert.equal(prepared.text, 'Откро́йте бра́узер (browser) и запусти́те C++ (C++).')
+  assert.equal(prepared.spokenText, 'Откро́йте бра́узер и запусти́те C++.')
+  const off = await prepareSpeechForSynthesis(
+    ctx,
+    normalizeConfig({ provider: 'p', model: 'm' }),
+    'Откройте браузер и запустите C++.',
+    's1',
+    new AbortController().signal,
+  )
+  assert.equal(off.text, 'Откройте браузер (browser) и запустите C++ (C++).')
+  assert.equal(off.spokenText, 'Откройте браузер и запустите C++.')
 })
 
 await asyncTest('rejects truncated, unfinished, failed, empty and markup-only preparations without a raw fallback', async () => {
@@ -487,12 +573,13 @@ test('normalizes config and discovers the WebSocket URL without hard-coded voice
     model: undefined,
     prepareTimeoutMs: 120000,
     speechMaxTokens: 4096,
-    stressMode: 'auto',
+    stressMode: 'off',
   })
   assert.equal(normalizeConfig({ seed: '42' }).seed, 42)
   assert.equal(normalizeConfig({ stressMode: 'ALL' }).stressMode, 'all')
   assert.equal(normalizeConfig({ stressMode: 'off' }).stressMode, 'off')
-  assert.equal(normalizeConfig({ stressMode: 'unknown' }).stressMode, 'auto')
+  assert.equal(normalizeConfig({ stressMode: 'auto' }).stressMode, 'auto')
+  assert.equal(normalizeConfig({ stressMode: 'unknown' }).stressMode, 'off')
   assert.equal(normalizeConfig({ provider: 'only-provider' }).provider, undefined, 'a route needs both provider and model')
   const boundedRoute = normalizeConfig({
     provider: '  custom ', model: ' custom-model ', prepareTimeoutMs: '1', speechMaxTokens: 99999999,

@@ -8,8 +8,11 @@
  * and only its fully arrived `speech-ready` event starts CosyVoice synthesis.
  * The original answer is never the synthesized text. Nothing is synthesized
  * from partial streams, tool output, reasoning blocks or aborted turns.
- * On demand, a separate document-portaled window shows the exact prepared text
- * with stressed vowels highlighted and copies the original string unchanged.
+ * On demand, a separate document-portaled window shows the prepared text with
+ * Russian transcriptions of English words, followed by the Latin originals in
+ * parentheses. Those annotations are muted and are not sent to CosyVoice. Any
+ * explicit stress marks are highlighted; the default sends none because the
+ * synthesizer has no reliable Russian stress control.
  *
  * @module @local/dsh-voice-dialog/client
  */
@@ -89,13 +92,15 @@ window.__ModuleLoader__.load({
       errTextViewFailed: 'Could not load the text prepared for synthesis.',
       errGeneric: 'Could not read the answer aloud.',
       textOpen: 'Synthesizer text',
-      textOpenLabel: 'Show the exact text sent to the speech synthesizer',
+      textOpenLabel: 'Show the prepared text and its unpronounced English originals',
       textWindowTitle: 'Text for synthesis',
-      textWindowDescription: 'This exact text is sent to CosyVoice. Stress marks are already part of it.',
+      textWindowDescription: 'Prepared text for reading. English words are written as Russian pronunciation; their original spelling in parentheses is not sent to CosyVoice.',
       textLoading: 'Loading the text…',
       textPreparing: 'Preparing text for the new answer…',
       textStats: 'Characters: {chars} · stress marks: {marks}',
       textLegend: 'Stressed vowels are highlighted. Stress is written as a vowel followed by U+0301: за\u0301мок, замо\u0301к.',
+      textLegendPlain: 'Parenthesized English originals are shown for reference only and are not sent to CosyVoice. No stress marks are added: CosyVoice has no reliable Russian stress control.',
+      textAnnotationHint: 'Reference only: the speech service does not pronounce this English original.',
       textCopy: 'Copy text',
       textCopied: 'Copied',
       textCopyFailed: 'Could not copy',
@@ -148,13 +153,15 @@ window.__ModuleLoader__.load({
       errTextViewFailed: 'Не удалось загрузить подготовленный для синтеза текст.',
       errGeneric: 'Не удалось озвучить ответ.',
       textOpen: 'Текст для синтеза',
-      textOpenLabel: 'Показать точный текст, который получает синтезатор речи',
+      textOpenLabel: 'Показать подготовленный текст и непроизносимые английские оригиналы',
       textWindowTitle: 'Текст для синтеза',
-      textWindowDescription: 'Именно этот текст отправляется в CosyVoice. Знаки ударения уже включены в него.',
+      textWindowDescription: 'Подготовленный текст для чтения. Английские слова переданы по-русски, а их английское написание в скобках синтезатору не отправляется.',
       textLoading: 'Загружаю текст…',
       textPreparing: 'Готовлю текст для нового ответа…',
       textStats: 'Символов: {chars} · знаков ударения: {marks}',
       textLegend: 'Ударная гласная подсвечена. Ударение записано знаком U+0301 сразу после гласной: за\u0301мок, замо\u0301к.',
+      textLegendPlain: 'Английские оригиналы в скобках показаны только для справки и в CosyVoice не отправляются. Знаки ударения не добавляются: надёжного управления русским ударением у CosyVoice нет.',
+      textAnnotationHint: 'Только для справки: синтезатор этот английский оригинал не произносит.',
       textCopy: 'Копировать текст',
       textCopied: 'Скопировано',
       textCopyFailed: 'Не удалось скопировать',
@@ -207,13 +214,15 @@ window.__ModuleLoader__.load({
       errTextViewFailed: '无法加载为语音合成准备的文本。',
       errGeneric: '无法朗读这条回复。',
       textOpen: '合成文本',
-      textOpenLabel: '显示发送给语音合成器的准确文本',
+      textOpenLabel: '显示准备好的文本及不朗读的英文原词',
       textWindowTitle: '用于合成的文本',
-      textWindowDescription: '发送给 CosyVoice 的就是这份文本，其中已包含重音标记。',
+      textWindowDescription: '用于朗读的准备文本。英文单词按俄语读音书写，括号中的英文原词不会发送给 CosyVoice。',
       textLoading: '正在加载文本…',
       textPreparing: '正在为新回复准备文本…',
       textStats: '字符数：{chars} · 重音标记：{marks}',
       textLegend: '重读元音已高亮。重音写作元音后跟 U+0301：за\u0301мок, замо\u0301к。',
+      textLegendPlain: '括号中的英文原词仅供查看，不会发送给 CosyVoice。不添加重音标记，因为 CosyVoice 没有可靠的俄语重音控制。',
+      textAnnotationHint: '仅供参考：语音合成器不会朗读这个英文原词。',
       textCopy: '复制文本',
       textCopied: '已复制',
       textCopyFailed: '复制失败',
@@ -1978,6 +1987,11 @@ window.__ModuleLoader__.load({
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
+.dsh-voice-text-annotation {
+  color: var(--dsw-alias-label-secondary);
+  font-style: italic;
+  font-weight: inherit;
+}
 .dsh-voice-text-paper {
   box-sizing: border-box;
   flex: 0 0 auto;
@@ -2127,9 +2141,9 @@ window.__ModuleLoader__.load({
     /**
      * Render the exact text with only its stressed vowel clusters wrapped in
      * spans. No characters are added, removed or reordered, so selection and
-     * the Copy action both yield the byte-for-byte synthesized string.
+     * the Copy action both yield the prepared string unchanged.
      */
-    function renderStressMarkedText(text) {
+    function renderStressMarkedText(text, keyPrefix = 'stress') {
       const parts = []
       let plain = ''
       let key = 0
@@ -2143,7 +2157,7 @@ window.__ModuleLoader__.load({
             plain = ''
           }
           parts.push(h('span', {
-            key: `dsh-voice-stress-${key}`,
+            key: `dsh-voice-${keyPrefix}-${key}`,
             className: 'dsh-voice-text-mark',
           }, text.slice(index, end)))
           key += 1
@@ -2153,6 +2167,60 @@ window.__ModuleLoader__.load({
         index = end
       }
       if (plain !== '') parts.push(plain)
+      return parts
+    }
+
+    /**
+     * Find balanced parenthetical groups containing Latin letters: the English
+     * originals that the Host removes before synthesis. This only adds styled
+     * spans around the existing characters; it never changes the prepared text.
+     */
+    function englishAnnotationRanges(text) {
+      const stack = []
+      const ranges = []
+      for (let index = 0; index < text.length; index += 1) {
+        const char = text[index]
+        if (char === '\n') {
+          stack.length = 0
+        } else if (char === '(') {
+          stack.push(index)
+        } else if (char === ')' && stack.length > 0) {
+          const start = stack.pop()
+          if (/\p{Script=Latin}/u.test(text.slice(start + 1, index))) ranges.push([start, index + 1])
+        }
+      }
+      ranges.sort((left, right) => left[0] - right[0])
+      const merged = []
+      for (const range of ranges) {
+        const previous = merged[merged.length - 1]
+        if (previous !== undefined && range[0] < previous[1]) previous[1] = Math.max(previous[1], range[1])
+        else merged.push([...range])
+      }
+      return merged
+    }
+
+    /**
+     * Render the prepared text: stress marks keep their highlight and the
+     * parenthesized English originals are muted because CosyVoice never reads
+     * them. The character sequence is preserved for selection and copying.
+     */
+    function renderPreparedText(text, annotationTitle) {
+      const ranges = englishAnnotationRanges(text)
+      if (ranges.length === 0) return renderStressMarkedText(text)
+      const parts = []
+      let cursor = 0
+      for (let index = 0; index < ranges.length; index += 1) {
+        const [start, end] = ranges[index]
+        if (start > cursor) parts.push(...renderStressMarkedText(text.slice(cursor, start), `pre-${index}`))
+        parts.push(h('span', {
+          key: `dsh-voice-annotation-${index}`,
+          className: 'dsh-voice-text-annotation',
+          title: annotationTitle,
+          'data-dsh-voice-text-annotation': '',
+        }, text.slice(start, end)))
+        cursor = end
+      }
+      if (cursor < text.length) parts.push(...renderStressMarkedText(text.slice(cursor), 'post'))
       return parts
     }
 
@@ -2308,14 +2376,19 @@ window.__ModuleLoader__.load({
             : t('textCopy')
         content = [
           h('p', { key: 'legend', className: 'dsh-voice-text-legend' },
-            h('span', { className: 'dsh-voice-text-mark dsh-voice-text-legend-sample', 'aria-hidden': 'true' }, 'а\u0301'),
-            h('span', null, t('textLegend'))),
+            h('span', {
+              className: view.marks > 0
+                ? 'dsh-voice-text-mark dsh-voice-text-legend-sample'
+                : 'dsh-voice-text-annotation dsh-voice-text-legend-sample',
+              'aria-hidden': 'true',
+            }, view.marks > 0 ? 'а\u0301' : '(en)'),
+            h('span', null, view.marks > 0 ? t('textLegend') : t('textLegendPlain'))),
           h('div', {
             key: `paper-${view.seq}`,
             className: 'dsh-voice-text-paper',
             'data-dsh-voice-text-paper': '',
             tabIndex: 0,
-          }, renderStressMarkedText(view.text)),
+          }, renderPreparedText(view.text, t('textAnnotationHint'))),
         ]
         footer = h('div', { className: 'dsh-voice-text-footer' },
           h('span', { className: 'dsh-voice-text-stats', 'data-dsh-voice-text-stats': '' }, stats),
