@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace explorer and editor",
+    "description": "Adds a second button below the right-sidebar opener. It opens the selected workspace's file tree and a text editor in the right sidebar: choose a file in the tree, edit it and save with the Save button or Ctrl+S. The editor handles UTF-8 text up to 2 MB, warns about unsaved changes and external-change conflicts, and allows reads and writes only inside the Session workspace."
+  }
+}

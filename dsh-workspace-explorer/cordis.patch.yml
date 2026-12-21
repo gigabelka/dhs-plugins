@@ -1,0 +1,5 @@
+# Workspace explorer: a second button under the right-sidebar opener that
+# opens a dedicated right-sidebar tab with the workspace tree and a text editor.
+- insert:
+    - id: workspace-explorer
+      name: '@local/dsh-workspace-explorer'
