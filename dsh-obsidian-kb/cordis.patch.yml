@@ -1,0 +1,6 @@
+# Obsidian knowledge base: a source picker, retrieval tools and usage badges.
+- insert:
+    - id: obsidian-kb
+      name: '@local/dsh-obsidian-kb'
+      config:
+        vaultRoot: 'C:\MyProjects\obsidian\obsidian'
