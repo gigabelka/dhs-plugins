@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'mcpBridge'
     const PANEL_ID = 'mcp-bridge'
-    const INJECTED = '__DSH_MCP_BRIDGE__'
+    const API_BASE = '/api/dsh-mcp-bridge'
     const POLL_MS = 2500
     const MAX_TOOL_ROWS = 60
 
@@ -55,6 +55,22 @@ window.__ModuleLoader__.load({
       noteSecrets: 'Environment values are read from the file at connect time and are never shown here.',
       instructions: 'Server instructions',
       updated: 'updated',
+      switchLabel: 'MCP Bridge',
+      switchAria: 'Enable or disable the MCP Bridge',
+      switchOn: 'MCP Bridge is on. Click to turn it off.',
+      switchOff: 'MCP Bridge is off. Click to turn it on.',
+      switchLoading: 'Checking the MCP Bridge state…',
+      switchSaving: 'Updating the MCP Bridge state…',
+      switchError: 'Could not read or save the MCP Bridge state. Click to retry.',
+      switchRetry: 'retry',
+      statusOn: 'On',
+      statusOff: 'Off',
+      checkingState: 'Checking the MCP Bridge state…',
+      stateError: 'Could not read the MCP Bridge state.',
+      disabledTitle: 'MCP Bridge is off',
+      disabledHint: 'Turn it on in the sidebar panel menu: ⋯ → MCP Bridge.',
+      disabledNote: 'While off, .mcp.json is not read, no MCP servers are connected and no tools are published to the model.',
+      statusError: 'Could not read the MCP Bridge status.',
     }
 
     const ru = {
@@ -88,6 +104,22 @@ window.__ModuleLoader__.load({
       noteSecrets: 'Значения окружения читаются из файла при подключении и здесь не показываются.',
       instructions: 'Инструкции сервера',
       updated: 'обновлено',
+      switchLabel: 'Мост MCP',
+      switchAria: 'Включить или выключить мост MCP',
+      switchOn: 'Мост MCP включён. Нажмите, чтобы выключить.',
+      switchOff: 'Мост MCP выключен. Нажмите, чтобы включить.',
+      switchLoading: 'Проверяю состояние моста MCP…',
+      switchSaving: 'Сохраняю состояние моста MCP…',
+      switchError: 'Не удалось прочитать или сохранить состояние моста MCP. Нажмите, чтобы повторить.',
+      switchRetry: 'повторить',
+      statusOn: 'Включён',
+      statusOff: 'Выключен',
+      checkingState: 'Проверяю состояние моста MCP…',
+      stateError: 'Не удалось прочитать состояние моста MCP.',
+      disabledTitle: 'Мост MCP выключен',
+      disabledHint: 'Включите его в меню панелей боковой колонки: ⋯ → Мост MCP.',
+      disabledNote: 'Пока мост выключен, .mcp.json не читается, MCP-серверы не подключаются и их инструменты не публикуются модели.',
+      statusError: 'Не удалось прочитать состояние моста MCP.',
     }
 
     const zh = {
@@ -121,6 +153,22 @@ window.__ModuleLoader__.load({
       noteSecrets: '环境变量在连接时从文件读取，这里不会显示。',
       instructions: '服务器指令',
       updated: '更新于',
+      switchLabel: 'MCP 桥',
+      switchAria: '启用或停用 MCP 桥',
+      switchOn: 'MCP 桥已启用。点击停用。',
+      switchOff: 'MCP 桥已停用。点击启用。',
+      switchLoading: '正在检查 MCP 桥状态…',
+      switchSaving: '正在更新 MCP 桥状态…',
+      switchError: '无法读取或保存 MCP 桥状态。点击重试。',
+      switchRetry: '重试',
+      statusOn: '已启用',
+      statusOff: '已停用',
+      checkingState: '正在检查 MCP 桥状态…',
+      stateError: '无法读取 MCP 桥状态。',
+      disabledTitle: 'MCP 桥已停用',
+      disabledHint: '可在侧边面板菜单中启用：⋯ → MCP 桥。',
+      disabledNote: '停用期间，不会读取 .mcp.json，不会连接 MCP 服务器，也不会向模型提供工具。',
+      statusError: '无法读取 MCP 桥状态。',
     }
 
     const S = {
@@ -298,6 +346,85 @@ window.__ModuleLoader__.load({
       },
       mute: { padding: '12px 16px', fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
       empty: { display: 'flex', flexDirection: 'column', gap: 8, padding: '16px' },
+      stateOn: {
+        flex: '0 0 auto',
+        fontSize: 11,
+        lineHeight: '16px',
+        padding: '1px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-state-success-primary)',
+        color: 'var(--dsw-alias-state-success-primary)',
+        whiteSpace: 'nowrap',
+      },
+      stateOff: {
+        flex: '0 0 auto',
+        fontSize: 11,
+        lineHeight: '16px',
+        padding: '1px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-border-l2)',
+        color: 'var(--dsw-alias-label-secondary)',
+        whiteSpace: 'nowrap',
+      },
+      disabledBox: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: 16,
+      },
+      disabledTitle: {
+        margin: 0,
+        fontSize: 15,
+        lineHeight: '22px',
+        fontWeight: 600,
+      },
+      switchButton: {
+        appearance: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 14,
+        width: '100%',
+        minWidth: 170,
+        padding: '7px 10px',
+        border: 'none',
+        borderRadius: 8,
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-primary)',
+        font: 'inherit',
+        fontSize: 12,
+        lineHeight: '18px',
+        textAlign: 'left',
+        cursor: 'pointer',
+      },
+      switchLabel: {
+        whiteSpace: 'nowrap',
+      },
+      track: {
+        position: 'relative',
+        width: 28,
+        height: 16,
+        borderRadius: 999,
+        background: 'var(--dsw-alias-border-l2)',
+        flex: 'none',
+        transition: 'background 120ms ease',
+      },
+      trackOn: {
+        background: 'var(--dsw-alias-state-success-primary)',
+      },
+      thumb: {
+        position: 'absolute',
+        top: 2,
+        left: 2,
+        width: 12,
+        height: 12,
+        borderRadius: '50%',
+        background: 'var(--dsw-alias-bg-base)',
+        transition: 'transform 120ms ease',
+      },
+      thumbOn: {
+        transform: 'translateX(12px)',
+      },
     }
 
     /**
@@ -314,13 +441,146 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Read the payload the Host injected at page load.
+     * Make one same-origin JSON request to the bridge endpoints.
      *
-     * @returns {any} the payload, or undefined.
+     * @param {string} path - endpoint suffix.
+     * @param {{method?: string, body?: any, signal?: AbortSignal}} options - request options.
+     * @returns {Promise<any>} successful JSON payload.
      */
-    function readInjected() {
-      const value = globalThis[INJECTED]
-      return value !== null && typeof value === 'object' ? value : undefined
+    async function apiRequest(path, options) {
+      let response
+      try {
+        response = await fetch(`${API_BASE}${path}`, {
+          method: options.method ?? 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(options.body ?? {}),
+          signal: options.signal,
+        })
+      } catch {
+        const network = new Error('network')
+        network.code = 'NETWORK'
+        throw network
+      }
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok || payload === null || payload.ok !== true) {
+        const error = new Error(payload !== null && typeof payload.message === 'string'
+          ? payload.message
+          : `HTTP ${response.status}`)
+        if (payload !== null && typeof payload.code === 'string') error.code = payload.code
+        throw error
+      }
+      return payload
+    }
+
+    /** Shared global switch state for the sidebar row and the page. */
+    const bridgeState = {
+      status: 'idle',
+      enabled: false,
+      retry: null,
+      retryEnabled: false,
+    }
+    const bridgeListeners = new Set()
+
+    function notifyBridgeListeners() {
+      for (const listener of [...bridgeListeners]) {
+        try {
+          listener()
+        } catch {
+          // A listener must not break the shared store.
+        }
+      }
+    }
+
+    /** @param {() => void} listener - redraw callback. @returns {() => void} unsubscribe. */
+    function subscribeBridge(listener) {
+      bridgeListeners.add(listener)
+      return () => { bridgeListeners.delete(listener) }
+    }
+
+    /** @param {any} patch - state fields to replace. */
+    function storeBridgeState(patch) {
+      Object.assign(bridgeState, patch)
+      notifyBridgeListeners()
+    }
+
+    /**
+     * Read the global switch from the Host.
+     *
+     * @param {boolean} [force] - re-read even when a state is already known or loading.
+     */
+    function loadBridgeState(force = false) {
+      if (bridgeState.status === 'loading' || bridgeState.status === 'saving') return
+      if (!force && bridgeState.status === 'ready') return
+      storeBridgeState({ status: 'loading', retry: null, retryEnabled: false })
+      apiRequest('/state', { method: 'POST', body: {} }).then((data) => {
+        storeBridgeState({
+          status: 'ready',
+          enabled: data.enabled === true,
+          retry: null,
+          retryEnabled: false,
+        })
+      }).catch(() => {
+        storeBridgeState({
+          status: 'error',
+          enabled: false,
+          retry: 'load',
+          retryEnabled: false,
+        })
+      })
+    }
+
+    /**
+     * Ask the Host to turn the global bridge switch on or off.
+     *
+     * @param {boolean} enabled - desired state.
+     */
+    function switchBridge(enabled) {
+      if (bridgeState.status === 'loading' || bridgeState.status === 'saving') return
+      const previous = bridgeState.enabled === true
+      storeBridgeState({ status: 'saving', retry: null, retryEnabled: false })
+      apiRequest('/enable', { method: 'POST', body: { enabled } }).then((data) => {
+        storeBridgeState({
+          status: 'ready',
+          enabled: data.enabled === true,
+          retry: null,
+          retryEnabled: false,
+        })
+      }).catch(() => {
+        storeBridgeState({
+          status: 'error',
+          enabled: previous,
+          retry: 'toggle',
+          retryEnabled: enabled,
+        })
+      })
+    }
+
+    /** Retry whichever operation failed: the initial read or the desired switch. */
+    function retryBridge() {
+      if (bridgeState.status !== 'error') return
+      if (bridgeState.retry === 'load') loadBridgeState(true)
+      else switchBridge(bridgeState.retryEnabled === true)
+    }
+
+    /**
+     * Subscribe one component to the shared global switch store.
+     *
+     * @returns {any} bridge state.
+     */
+    function useBridgeState() {
+      const [, redraw] = React.useState(0)
+      React.useEffect(() => {
+        const unsubscribe = subscribeBridge(() => redraw((value) => value + 1))
+        loadBridgeState(true)
+        return unsubscribe
+      }, [])
+      return bridgeState
     }
 
     /**
@@ -351,58 +611,29 @@ window.__ModuleLoader__.load({
      * @param {any} ctx - the Client Cordis context.
      * @returns {Function} the main-panel component.
      */
-    function createPanel(ctx) {
-      const filesApi = () => {
-        const remote = ctx.remote
-        if (remote !== null && typeof remote === 'object') {
-          const direct = remote.workspaceFiles
-          if (direct !== null && typeof direct === 'object' && typeof direct.read === 'function') return direct
-        }
-        const named = typeof ctx.get === 'function' ? ctx.get('remote.workspaceFiles') : undefined
-        if (named !== null && typeof named === 'object' && typeof named.read === 'function') return named
-        return undefined
-      }
-
-      const readStatus = async (files, sessionId, path, signal) => {
-        try {
-          const value = unwrap(await files.read(sessionId, path, {}, signal))
-          if (value === null || typeof value !== 'object' || typeof value.text !== 'string') return undefined
-          const parsed = JSON.parse(value.text)
-          return parsed !== null && typeof parsed === 'object' ? parsed : undefined
-        } catch {
-          return undefined
-        }
-      }
-
+    function createPanel() {
       return function McpBridgePanel(props) {
         const t = typeof props.t === 'function' ? props.t : (key) => en[key] || key
-        const sessionsHook = props.useSessions
-        const sessions = typeof sessionsHook === 'function' ? sessionsHook((value) => value) : undefined
-        const session = pickSession(sessions)
-        const rawId = session && (session.id !== undefined ? session.id : session.sessionId)
-        const sessionId = typeof rawId === 'string' ? rawId : undefined
-
-        const injected = React.useMemo(() => readInjected(), [])
+        const bridge = useBridgeState()
+        const bridgeReady = bridge.status === 'ready'
+        const enabled = bridgeReady && bridge.enabled === true
         const [live, setLive] = React.useState(undefined)
+        const [statusError, setStatusError] = React.useState(false)
         const [nonce, setNonce] = React.useState(0)
         const [expanded, setExpanded] = React.useState({})
-        const statusFile = typeof injected?.statusFile === 'string' ? injected.statusFile : undefined
-        const fallback = injected !== null && typeof injected === 'object' && injected.snapshot !== null
-          && typeof injected.snapshot === 'object'
-          ? injected.snapshot
-          : undefined
-        const data = live !== undefined ? live : fallback
+        const data = live
 
         React.useEffect(() => {
-          if (statusFile === undefined || sessionId === undefined) return undefined
-          const files = filesApi()
-          if (files === undefined) return undefined
+          if (!enabled) return undefined
           let cancelled = false
           const controller = new AbortController()
           const tick = () => {
-            readStatus(files, sessionId, statusFile, controller.signal).then((value) => {
-              if (cancelled || value === undefined) return
-              setLive(value)
+            apiRequest('/status', { method: 'POST', body: {}, signal: controller.signal }).then((value) => {
+              if (cancelled) return
+              setStatusError(false)
+              if (value.snapshot !== null && typeof value.snapshot === 'object') setLive(value.snapshot)
+            }).catch(() => {
+              if (!cancelled) setStatusError(true)
             })
           }
           tick()
@@ -412,7 +643,7 @@ window.__ModuleLoader__.load({
             controller.abort()
             clearInterval(timer)
           }
-        }, [statusFile, sessionId, nonce])
+        }, [enabled, nonce])
 
         const totals = data !== null && typeof data === 'object' && data.totals !== null && typeof data.totals === 'object'
           ? data.totals
@@ -482,7 +713,7 @@ window.__ModuleLoader__.load({
 
         const serversBody = (() => {
           if (data === undefined) {
-            return h('div', { style: S.mute }, injected === undefined ? t('noBridge') : t('reading'))
+            return h('div', { style: S.mute }, statusError ? t('statusError') : t('reading'))
           }
           if (servers.length === 0) {
             return h('div', { style: S.empty },
@@ -493,15 +724,45 @@ window.__ModuleLoader__.load({
           return servers.map(renderServer)
         })()
 
+        const header = h('header', { style: S.header },
+          h('div', { style: S.mark, 'aria-hidden': 'true' }, h(McpMark, { size: 22 })),
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+              h('h1', { style: S.title }, t('title')),
+              bridgeReady
+                ? h('span', { style: enabled ? S.stateOn : S.stateOff }, enabled ? t('statusOn') : t('statusOff'))
+                : null,
+            ),
+            h('p', { style: S.subtitle }, t('subtitle')),
+          ),
+        )
+
+        if (!enabled) {
+          let notice
+          if (bridge.status === 'error') {
+            notice = h('div', { style: S.disabledBox },
+              h('h2', { style: S.disabledTitle }, t('stateError')),
+            )
+          } else if (!bridgeReady) {
+            notice = h('div', { style: S.disabledBox }, h('p', { style: S.note }, t('checkingState')))
+          } else {
+            notice = h('div', { style: S.disabledBox },
+              h('h2', { style: S.disabledTitle }, t('disabledTitle')),
+              h('p', { style: S.note }, t('disabledHint')),
+              h('p', { style: S.note }, t('disabledNote')),
+            )
+          }
+          return h('div', { style: S.page },
+            h('div', { style: S.inner },
+              header,
+              h('section', { style: S.card, 'data-mcp-bridge': bridge.status }, notice),
+            ),
+          )
+        }
+
         return h('div', { style: S.page },
           h('div', { style: S.inner },
-            h('header', { style: S.header },
-              h('div', { style: S.mark, 'aria-hidden': 'true' }, h(McpMark, { size: 22 })),
-              h('div', { style: { minWidth: 0 } },
-                h('h1', { style: S.title }, t('title')),
-                h('p', { style: S.subtitle }, t('subtitle')),
-              ),
-            ),
+            header,
             h('div', { style: S.toolbar },
               h('div', { style: S.toolbarText },
                 h('span', { style: S.toolbarLabel }, t('project')),
@@ -518,9 +779,6 @@ window.__ModuleLoader__.load({
                 }, t('refresh')),
               ),
             ),
-            sessionId === undefined && injected !== undefined
-              ? h('div', { style: S.card }, h('div', { style: S.mute }, t('noSession')))
-              : null,
             h('section', { style: S.card },
               h('div', { style: S.cardHead },
                 h('h2', { style: S.cardTitle }, t('serversTitle')),
@@ -581,6 +839,53 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The compact global switch shown in the sidebar panel list's More menu.
+     * It is the only control that enables or disables the MCP Bridge.
+     *
+     * @param {any} props - owner share, including the localized `t`.
+     * @returns {any} the switch row.
+     */
+    function McpBridgeSwitch(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => en[key] || key
+      const state = useBridgeState()
+      const confirmed = state.status === 'ready' || state.status === 'saving'
+      const enabled = confirmed && state.enabled === true
+      const busy = state.status === 'idle' || state.status === 'loading' || state.status === 'saving'
+      const failed = state.status === 'error'
+      const title = failed
+        ? t('switchError')
+        : state.status === 'idle' || state.status === 'loading'
+          ? t('switchLoading')
+          : state.status === 'saving'
+            ? t('switchSaving')
+            : enabled ? t('switchOn') : t('switchOff')
+      const label = failed ? `${t('switchLabel')} · ${t('switchRetry')}` : t('switchLabel')
+      return h('button', {
+        type: 'button',
+        role: confirmed ? 'switch' : 'button',
+        'aria-checked': confirmed ? enabled : undefined,
+        'aria-label': failed ? t('switchError') : t('switchAria'),
+        'aria-busy': busy ? true : undefined,
+        'aria-disabled': busy ? true : undefined,
+        title,
+        onClick: () => {
+          if (busy) return
+          if (failed) retryBridge()
+          else switchBridge(!enabled)
+        },
+        'data-mcp-bridge-switch': state.status,
+        style: {
+          ...S.switchButton,
+          ...(busy ? { opacity: 0.6, cursor: 'default' } : {}),
+          ...(failed ? { color: 'var(--dsw-alias-state-error-primary)' } : {}),
+        },
+      },
+      h('span', { style: S.switchLabel }, label),
+      h('span', { 'aria-hidden': 'true', style: { ...S.track, ...(enabled ? S.trackOn : {}) } },
+        h('span', { style: { ...S.thumb, ...(enabled ? S.thumbOn : {}) } })))
+    }
+
+    /**
      * Register the dictionaries, the left-sidebar entry and the main page.
      *
      * @param {any} ctx - the Client Cordis context.
@@ -599,7 +904,7 @@ window.__ModuleLoader__.load({
       addDictionary('ru', ru)
       addDictionary('zh', zh)
       const t = ctx.locale.bind(NS)
-      const Panel = createPanel(ctx)
+      const Panel = createPanel()
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,
@@ -612,6 +917,13 @@ window.__ModuleLoader__.load({
         locale: NS,
         label: () => t('panel'),
       }, McpMark))
+      ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+        name: 'sidebar.panellist.actions',
+        id: 'mcp-bridge-switch',
+        order: 110,
+        locale: NS,
+        label: () => t('switchLabel'),
+      }, McpBridgeSwitch))
     }
 
     return {

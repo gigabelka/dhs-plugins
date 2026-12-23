@@ -23,7 +23,17 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 /** Services this host half cannot work without. */
-export const inject = ['skills']
+export const inject = ['skills', 'webServer', 'storageDomain']
+
+/** Base path of the same-origin switch endpoints. */
+const API_BASE = '/api/dsh-claude-bridge'
+/** Durable storage domain for the global bridge switch. */
+const SWITCH_DOMAIN = 'claude_bridge_switch'
+/** Table and key that hold the single global switch record. */
+const SWITCH_TABLE = 'settings'
+const SWITCH_KEY = 'state'
+/** Bound for one HTTP JSON body. */
+const MAX_BODY_BYTES = 32 * 1024
 
 /** Provider name recorded on every skill this host half publishes. */
 const PROVIDER = 'claude-project'
@@ -488,19 +498,334 @@ function createProvider(control, options) {
   }
 }
 
+/** A business failure that the HTTP layer can expose as stable JSON. */
+class ClaudeBridgeError extends Error {
+  /**
+   * @param {string} code - stable machine-readable code.
+   * @param {string} message - user-facing explanation.
+   * @param {number} status - HTTP status.
+   */
+  constructor(code, message, status = 400) {
+    super(message)
+    this.name = 'ClaudeBridgeError'
+    this.code = code
+    this.status = status
+  }
+}
+
+/**
+ * Read an optional service without requiring it in `inject`.
+ *
+ * @param {any} ctx - Cordis context.
+ * @param {string} name - service name.
+ * @returns {any} the service, when present.
+ */
+function service(ctx, name) {
+  if (ctx !== null && typeof ctx === 'object' && typeof ctx.get === 'function') {
+    try {
+      return ctx.get(name)
+    } catch {
+      return undefined
+    }
+  }
+  return ctx !== null && typeof ctx === 'object' ? ctx[name] : undefined
+}
+
+/**
+ * A minimal schema object accepted by `storageDomain.open`. The plugin has no
+ * npm dependencies, so this replaces importing zod.
+ *
+ * @param {(value: unknown) => boolean} accept - value predicate.
+ * @returns {{parse: Function, safeParse: Function}} schema-like validator.
+ */
+function checkedSchema(accept) {
+  return {
+    parse(value) {
+      if (!accept(value)) throw new TypeError('claude-bridge: invalid stored record')
+      return value
+    },
+    safeParse(value) {
+      try {
+        return { success: true, data: this.parse(value) }
+      } catch (error) {
+        return { success: false, error }
+      }
+    },
+  }
+}
+
+const switchRecordSchema = checkedSchema((value) => (
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+  && typeof value.enabled === 'boolean'
+  && (value.updatedAt === undefined
+    || (typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt)))
+))
+
+/** Durable global switch. There is one record under {@link SWITCH_KEY}. */
+const SWITCH_DOMAIN_SPEC = {
+  name: SWITCH_DOMAIN,
+  version: 1,
+  tables: {
+    [SWITCH_TABLE]: { valueSchema: switchRecordSchema },
+  },
+}
+
+/** @type {WeakMap<object, Promise<any>>} */
+const switchDomains = new WeakMap()
+
+/**
+ * Open (once per Cordis context) the switch storage domain.
+ *
+ * @param {any} ctx - Cordis context.
+ * @returns {Promise<any>} the opened domain handle.
+ */
+async function openSwitchDomain(ctx) {
+  let pending = switchDomains.get(ctx)
+  if (pending !== undefined) return await pending
+  const facility = service(ctx, 'storageDomain')
+  if (facility === undefined || facility === null || typeof facility.open !== 'function') {
+    throw new ClaudeBridgeError(
+      'STORAGE_UNAVAILABLE',
+      'Bridge storage is unavailable, so the Claude Bridge switch cannot be changed.',
+      503,
+    )
+  }
+  pending = Promise.resolve(facility.open(SWITCH_DOMAIN_SPEC))
+  switchDomains.set(ctx, pending)
+  try {
+    return await pending
+  } catch (error) {
+    switchDomains.delete(ctx)
+    throw error
+  }
+}
+
+/**
+ * Read the global switch, defaulting an absent record to off.
+ *
+ * @param {any} domain - opened storage domain.
+ * @returns {{enabled: boolean, updatedAt: number}} normalized record.
+ */
+function readSwitchRecord(domain) {
+  const stored = domain.table(SWITCH_TABLE).get(SWITCH_KEY)
+  if (stored === undefined || stored === null) return { enabled: false, updatedAt: 0 }
+  return {
+    enabled: stored.enabled === true,
+    updatedAt: typeof stored.updatedAt === 'number' ? stored.updatedAt : 0,
+  }
+}
+
+/** @param {any} request - incoming request. @returns {boolean} whether it originates on this machine. */
+function isLoopbackRequest(request) {
+  const address = request?.socket?.remoteAddress ?? ''
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+}
+
+/** @param {any} request - incoming request. @returns {boolean} whether the browser request is same-origin. */
+function isSameOriginRequest(request) {
+  try {
+    const site = String(request?.headers?.['sec-fetch-site'] ?? '').toLowerCase()
+    if (site !== '' && site !== 'same-origin' && site !== 'none') return false
+    const origin = request?.headers?.origin
+    if (typeof origin === 'string' && origin !== '' && origin !== 'null') {
+      const host = String(request?.headers?.host ?? '').toLowerCase()
+      if (new URL(origin).host.toLowerCase() !== host) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** @param {any} response - server response. @param {number} status - HTTP status. @param {unknown} value - JSON body. */
+function writeJson(response, status, value) {
+  if (!response || response.destroyed || response.writableEnded) return
+  try {
+    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(JSON.stringify(value))
+  } catch {
+    // The socket went away before the response could be written.
+  }
+}
+
+/**
+ * Read a bounded JSON body.
+ *
+ * @param {any} request - incoming request.
+ * @param {number} limit - maximum bytes.
+ * @returns {Promise<any | undefined>} parsed body, or undefined.
+ */
+function readJsonBody(request, limit = MAX_BODY_BYTES) {
+  return new Promise((resolveBody) => {
+    const chunks = []
+    let size = 0
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      resolveBody(value)
+    }
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        finish(undefined)
+        request.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => {
+      try {
+        finish(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        finish(undefined)
+      }
+    })
+    request.on('error', () => finish(undefined))
+    request.on('close', () => finish(undefined))
+  })
+}
+
+/**
+ * Build the guarded HTTP handler for one endpoint.
+ *
+ * @param {string} method - required HTTP method.
+ * @param {(body: any, signal: AbortSignal) => Promise<any>} operation - endpoint logic.
+ * @returns {(request: any, response: any) => Promise<void>} route handler.
+ */
+function makeHandler(method, operation) {
+  return async (request, response) => {
+    let controller
+    const onClose = () => {
+      if (controller !== undefined && !response.writableEnded) controller.abort()
+    }
+    try {
+      if (!isLoopbackRequest(request) || !isSameOriginRequest(request)) {
+        writeJson(response, 403, { ok: false, code: 'FORBIDDEN', message: 'Only the local DSH page may change the Claude Bridge switch.' })
+        return
+      }
+      if ((request.method ?? 'GET') !== method) {
+        writeJson(response, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', message: `Use ${method}.` })
+        return
+      }
+      controller = new AbortController()
+      response.on('close', onClose)
+      let body
+      if (method === 'POST') {
+        body = await readJsonBody(request)
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          writeJson(response, 400, { ok: false, code: 'BAD_BODY', message: 'A JSON request body is required.' })
+          return
+        }
+      }
+      if (controller.signal.aborted) return
+      const result = await operation(body, controller.signal)
+      if (controller.signal.aborted) return
+      writeJson(response, 200, { ok: true, ...result })
+    } catch (error) {
+      if (error instanceof ClaudeBridgeError) {
+        writeJson(response, error.status, { ok: false, code: error.code, message: error.message })
+      } else {
+        writeJson(response, 500, { ok: false, code: 'INTERNAL', message: 'Could not update the Claude Bridge switch.' })
+      }
+    } finally {
+      if (controller !== undefined) response.off('close', onClose)
+    }
+  }
+}
+
+/**
+ * Create the route handlers. Exported so the self-test can drive the real HTTP
+ * layer without installing the bundle.
+ *
+ * @param {{state: () => {enabled: boolean}, setEnabled: (enabled: unknown) => Promise<{enabled: boolean}>}} control - switch operations.
+ * @returns {Record<string, Function>} handlers keyed by endpoint suffix.
+ */
+export function createRouteHandlers(control) {
+  return {
+    state: makeHandler('POST', async () => control.state()),
+    enable: makeHandler('POST', async (body) => await control.setEnabled(body?.enabled)),
+  }
+}
+
 /**
  * Host plugin entry: publish the Claude project catalog through the skill
- * registry. Without the registry the plugin stays inactive, which is what a
- * profile without skills expects.
+ * registry while the global switch is on. The switch lives in DSH storage and
+ * defaults to off; changing it registers or unregisters the provider at once.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin context.
  * @param {unknown} config - the Loader row config.
- * @returns {void}
+ * @returns {Promise<void>}
  */
-export function apply(ctx, config) {
+export async function apply(ctx, config) {
   const options = normalizeOptions(config)
-  ctx.effect(
-    () => ctx.skills.registerProvider((control) => createProvider(control, options)),
-    'claude-bridge: project skills provider',
-  )
+  const webServer = service(ctx, 'webServer')
+  if (webServer === undefined || webServer === null || typeof webServer.register !== 'function') {
+    throw new Error('claude-bridge: the DSH web server service is unavailable')
+  }
+  const domain = await openSwitchDomain(ctx)
+  let enabled = readSwitchRecord(domain).enabled
+  /** @type {(() => void) | undefined} */
+  let disposeProvider
+  let queue = Promise.resolve()
+
+  const stopProvider = () => {
+    if (disposeProvider === undefined) return
+    const dispose = disposeProvider
+    disposeProvider = undefined
+    try {
+      dispose()
+    } catch {
+      // A provider already disposed by the runtime needs no second removal.
+    }
+  }
+
+  const startProvider = () => {
+    if (disposeProvider !== undefined) return
+    disposeProvider = ctx.skills.registerProvider((control) => createProvider(control, options))
+  }
+
+  const syncProvider = () => {
+    if (enabled) startProvider()
+    else stopProvider()
+  }
+
+  const control = {
+    state() {
+      return { enabled }
+    },
+    setEnabled(next) {
+      if (typeof next !== 'boolean') {
+        return Promise.reject(new ClaudeBridgeError('BAD_REQUEST', 'The enabled field must be a boolean.', 400))
+      }
+      const run = queue.then(async () => {
+        if (next === enabled) return { enabled }
+        await domain.table(SWITCH_TABLE).put(SWITCH_KEY, { enabled: next, updatedAt: Date.now() })
+        enabled = next
+        syncProvider()
+        return { enabled }
+      })
+      queue = run.catch(() => {})
+      return run
+    },
+  }
+
+  for (const [name, handler] of Object.entries(createRouteHandlers(control))) {
+    ctx.effect(
+      () => webServer.register({ kind: 'exact', path: `${API_BASE}/${name}`, auth: 'anonymous', handler }),
+      `claude-bridge: ${name} route`,
+    )
+  }
+
+  ctx.effect(() => async () => {
+    stopProvider()
+    switchDomains.delete(ctx)
+    try {
+      await domain.close()
+    } catch {
+      // Storage already closed by the runtime needs no second close.
+    }
+  }, 'claude-bridge: switch storage')
+
+  syncProvider()
 }

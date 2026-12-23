@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'claudeBridge'
     const PANEL_ID = 'claude-bridge'
+    const API_BASE = '/api/dsh-claude-bridge'
     const MAX_ROWS = 40
     const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -44,6 +45,21 @@ window.__ModuleLoader__.load({
       source: 'from',
       hiddenTag: 'model-hidden',
       hiddenHint: 'disable-model-invocation: true — kept out of the model catalog.',
+      switchLabel: 'Claude Bridge',
+      switchAria: 'Enable or disable the Claude Bridge',
+      switchOn: 'Claude Bridge is on. Click to turn it off.',
+      switchOff: 'Claude Bridge is off. Click to turn it on.',
+      switchLoading: 'Checking the Claude Bridge state…',
+      switchSaving: 'Updating the Claude Bridge state…',
+      switchError: 'Could not read or save the Claude Bridge state. Click to retry.',
+      switchRetry: 'retry',
+      statusOn: 'On',
+      statusOff: 'Off',
+      checkingState: 'Checking the Claude Bridge state…',
+      stateError: 'Could not read the Claude Bridge state.',
+      disabledTitle: 'Claude Bridge is off',
+      disabledHint: 'Turn it on in the sidebar panel menu: ⋯ → Claude Bridge.',
+      disabledNote: 'While off, project skills and agents from .claude are not published to the model.',
     }
 
     const ru = {
@@ -70,6 +86,21 @@ window.__ModuleLoader__.load({
       source: 'из',
       hiddenTag: 'скрыт от модели',
       hiddenHint: 'disable-model-invocation: true — не попадает в каталог модели.',
+      switchLabel: 'Мост Claude',
+      switchAria: 'Включить или выключить мост Claude',
+      switchOn: 'Мост Claude включён. Нажмите, чтобы выключить.',
+      switchOff: 'Мост Claude выключен. Нажмите, чтобы включить.',
+      switchLoading: 'Проверяю состояние моста Claude…',
+      switchSaving: 'Сохраняю состояние моста Claude…',
+      switchError: 'Не удалось прочитать или сохранить состояние моста Claude. Нажмите, чтобы повторить.',
+      switchRetry: 'повторить',
+      statusOn: 'Включён',
+      statusOff: 'Выключен',
+      checkingState: 'Проверяю состояние моста Claude…',
+      stateError: 'Не удалось прочитать состояние моста Claude.',
+      disabledTitle: 'Мост Claude выключен',
+      disabledHint: 'Включите его в меню панелей боковой колонки: ⋯ → Мост Claude.',
+      disabledNote: 'Пока мост выключен, скиллы и агенты проекта из .claude не публикуются модели.',
     }
 
     const zh = {
@@ -96,6 +127,21 @@ window.__ModuleLoader__.load({
       source: '来自',
       hiddenTag: '对模型隐藏',
       hiddenHint: 'disable-model-invocation: true — 不会进入模型目录。',
+      switchLabel: 'Claude 桥',
+      switchAria: '启用或停用 Claude 桥',
+      switchOn: 'Claude 桥已启用。点击停用。',
+      switchOff: 'Claude 桥已停用。点击启用。',
+      switchLoading: '正在检查 Claude 桥状态…',
+      switchSaving: '正在更新 Claude 桥状态…',
+      switchError: '无法读取或保存 Claude 桥状态。点击重试。',
+      switchRetry: '重试',
+      statusOn: '已启用',
+      statusOff: '已停用',
+      checkingState: '正在检查 Claude 桥状态…',
+      stateError: '无法读取 Claude 桥状态。',
+      disabledTitle: 'Claude 桥已停用',
+      disabledHint: '可在侧边面板菜单中启用：⋯ → Claude 桥。',
+      disabledNote: '停用期间，.claude 中的项目技能和代理不会提供给模型。',
     }
 
     const S = {
@@ -307,6 +353,85 @@ window.__ModuleLoader__.load({
         lineHeight: '18px',
         color: 'var(--dsw-alias-state-error-primary)',
       },
+      stateOn: {
+        flex: '0 0 auto',
+        fontSize: 11,
+        lineHeight: '16px',
+        padding: '1px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-state-success-primary)',
+        color: 'var(--dsw-alias-state-success-primary)',
+        whiteSpace: 'nowrap',
+      },
+      stateOff: {
+        flex: '0 0 auto',
+        fontSize: 11,
+        lineHeight: '16px',
+        padding: '1px 7px',
+        borderRadius: 999,
+        border: '1px solid var(--dsw-alias-border-l2)',
+        color: 'var(--dsw-alias-label-secondary)',
+        whiteSpace: 'nowrap',
+      },
+      disabledBox: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: 16,
+      },
+      disabledTitle: {
+        margin: 0,
+        fontSize: 15,
+        lineHeight: '22px',
+        fontWeight: 600,
+      },
+      switchButton: {
+        appearance: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 14,
+        width: '100%',
+        minWidth: 170,
+        padding: '7px 10px',
+        border: 'none',
+        borderRadius: 8,
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-primary)',
+        font: 'inherit',
+        fontSize: 12,
+        lineHeight: '18px',
+        textAlign: 'left',
+        cursor: 'pointer',
+      },
+      switchLabel: {
+        whiteSpace: 'nowrap',
+      },
+      track: {
+        position: 'relative',
+        width: 28,
+        height: 16,
+        borderRadius: 999,
+        background: 'var(--dsw-alias-border-l2)',
+        flex: 'none',
+        transition: 'background 120ms ease',
+      },
+      trackOn: {
+        background: 'var(--dsw-alias-state-success-primary)',
+      },
+      thumb: {
+        position: 'absolute',
+        top: 2,
+        left: 2,
+        width: 12,
+        height: 12,
+        borderRadius: '50%',
+        background: 'var(--dsw-alias-bg-base)',
+        transition: 'transform 120ms ease',
+      },
+      thumbOn: {
+        transform: 'translateX(12px)',
+      },
     }
 
     /**
@@ -320,6 +445,149 @@ window.__ModuleLoader__.load({
         return result.ok === true ? result.value : undefined
       }
       return result
+    }
+
+    /**
+     * Make one same-origin JSON request to the switch endpoints.
+     *
+     * @param {string} path - endpoint suffix.
+     * @param {{method?: string, body?: any, signal?: AbortSignal}} options - request options.
+     * @returns {Promise<any>} successful JSON payload.
+     */
+    async function apiRequest(path, options) {
+      let response
+      try {
+        response = await fetch(`${API_BASE}${path}`, {
+          method: options.method ?? 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify(options.body ?? {}),
+          signal: options.signal,
+        })
+      } catch {
+        const network = new Error('network')
+        network.code = 'NETWORK'
+        throw network
+      }
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok || payload === null || payload.ok !== true) {
+        const error = new Error(payload !== null && typeof payload.message === 'string'
+          ? payload.message
+          : `HTTP ${response.status}`)
+        if (payload !== null && typeof payload.code === 'string') error.code = payload.code
+        throw error
+      }
+      return payload
+    }
+
+    /** Shared global switch state for the sidebar row and the page. */
+    const bridgeState = {
+      status: 'idle',
+      enabled: false,
+      retry: null,
+      retryEnabled: false,
+    }
+    const bridgeListeners = new Set()
+
+    function notifyBridgeListeners() {
+      for (const listener of [...bridgeListeners]) {
+        try {
+          listener()
+        } catch {
+          // A listener must not break the shared store.
+        }
+      }
+    }
+
+    /** @param {() => void} listener - redraw callback. @returns {() => void} unsubscribe. */
+    function subscribeBridge(listener) {
+      bridgeListeners.add(listener)
+      return () => { bridgeListeners.delete(listener) }
+    }
+
+    /** @param {any} patch - state fields to replace. */
+    function storeBridgeState(patch) {
+      Object.assign(bridgeState, patch)
+      notifyBridgeListeners()
+    }
+
+    /**
+     * Read the global switch from the Host.
+     *
+     * @param {boolean} [force] - re-read even when a state is already known or loading.
+     */
+    function loadBridgeState(force = false) {
+      if (bridgeState.status === 'loading' || bridgeState.status === 'saving') return
+      if (!force && bridgeState.status === 'ready') return
+      storeBridgeState({ status: 'loading', retry: null, retryEnabled: false })
+      apiRequest('/state', { method: 'POST', body: {} }).then((data) => {
+        storeBridgeState({
+          status: 'ready',
+          enabled: data.enabled === true,
+          retry: null,
+          retryEnabled: false,
+        })
+      }).catch(() => {
+        storeBridgeState({
+          status: 'error',
+          enabled: false,
+          retry: 'load',
+          retryEnabled: false,
+        })
+      })
+    }
+
+    /**
+     * Ask the Host to turn the global bridge switch on or off.
+     *
+     * @param {boolean} enabled - desired state.
+     */
+    function switchBridge(enabled) {
+      if (bridgeState.status === 'loading' || bridgeState.status === 'saving') return
+      const previous = bridgeState.enabled === true
+      storeBridgeState({ status: 'saving', retry: null, retryEnabled: false })
+      apiRequest('/enable', { method: 'POST', body: { enabled } }).then((data) => {
+        storeBridgeState({
+          status: 'ready',
+          enabled: data.enabled === true,
+          retry: null,
+          retryEnabled: false,
+        })
+      }).catch(() => {
+        storeBridgeState({
+          status: 'error',
+          enabled: previous,
+          retry: 'toggle',
+          retryEnabled: enabled,
+        })
+      })
+    }
+
+    /** Retry whichever operation failed: the initial read or the desired switch. */
+    function retryBridge() {
+      if (bridgeState.status !== 'error') return
+      if (bridgeState.retry === 'load') loadBridgeState(true)
+      else switchBridge(bridgeState.retryEnabled === true)
+    }
+
+    /**
+     * Subscribe one component to the shared global switch store.
+     *
+     * @returns {any} bridge state.
+     */
+    function useBridgeState() {
+      const [, redraw] = React.useState(0)
+      React.useEffect(() => {
+        const unsubscribe = subscribeBridge(() => redraw((value) => value + 1))
+        loadBridgeState(true)
+        return unsubscribe
+      }, [])
+      return bridgeState
     }
 
     /**
@@ -506,6 +774,9 @@ window.__ModuleLoader__.load({
 
       return function ClaudeBridgePanel(props) {
         const t = typeof props.t === 'function' ? props.t : (key) => en[key] || key
+        const bridge = useBridgeState()
+        const bridgeReady = bridge.status === 'ready'
+        const enabled = bridgeReady && bridge.enabled === true
         const sessionsHook = props.useSessions
         const snapshot = typeof sessionsHook === 'function' ? sessionsHook((value) => value) : undefined
         const session = pickSession(snapshot)
@@ -513,7 +784,7 @@ window.__ModuleLoader__.load({
         const sessionId = typeof rawId === 'string' ? rawId : undefined
         const cwd = session && typeof session.cwd === 'string' && session.cwd.length > 0 ? session.cwd : undefined
         const [nonce, setNonce] = React.useState(0)
-        const [state, setState] = React.useState({
+        const [scan, setScan] = React.useState({
           status: 'idle',
           cwd: undefined,
           claudeMd: false,
@@ -524,24 +795,25 @@ window.__ModuleLoader__.load({
         })
 
         React.useEffect(() => {
+          if (!enabled) return undefined
           if (sessionId === undefined || cwd === undefined) {
-            setState({ status: 'no-session', cwd: undefined, claudeMd: false, claudePreview: '', skills: [], agents: [], error: '' })
+            setScan({ status: 'no-session', cwd: undefined, claudeMd: false, claudePreview: '', skills: [], agents: [], error: '' })
             return undefined
           }
           const files = filesApi()
           if (files === undefined) {
-            setState({ status: 'no-files', cwd, claudeMd: false, claudePreview: '', skills: [], agents: [], error: '' })
+            setScan({ status: 'no-files', cwd, claudeMd: false, claudePreview: '', skills: [], agents: [], error: '' })
             return undefined
           }
           let cancelled = false
           const controller = new AbortController()
-          setState((previous) => ({ ...previous, status: 'loading', cwd }))
+          setScan((previous) => ({ ...previous, status: 'loading', cwd }))
           discover(files, sessionId, cwd, controller.signal).then((result) => {
             if (cancelled) return
-            setState({ status: 'ready', cwd, error: '', ...result })
+            setScan({ status: 'ready', cwd, error: '', ...result })
           }).catch((error) => {
             if (cancelled) return
-            setState({
+            setScan({
               status: 'error',
               cwd,
               claudeMd: false,
@@ -555,18 +827,18 @@ window.__ModuleLoader__.load({
             cancelled = true
             controller.abort()
           }
-        }, [sessionId, cwd, nonce])
+        }, [sessionId, cwd, nonce, enabled])
 
         const statusLine = (() => {
-          if (state.status === 'loading') return en.scanning
-          if (state.status === 'no-session') return t('noSession')
-          if (state.status === 'no-files') return t('noFiles')
-          if (state.status === 'error') return t('error')
+          if (scan.status === 'loading') return en.scanning
+          if (scan.status === 'no-session') return t('noSession')
+          if (scan.status === 'no-files') return t('noFiles')
+          if (scan.status === 'error') return t('error')
           return undefined
         })()
 
         const renderRows = (rows, empty, prefix) => {
-          if (state.status === 'loading') return h('div', { style: S.mute }, t('scanning'))
+          if (scan.status === 'loading') return h('div', { style: S.mute }, t('scanning'))
           if (rows.length === 0) return h('div', { style: S.mute }, empty)
           return rows.map((row) => h('div', { key: `${prefix}-${row.name}`, style: S.row },
             h('div', { style: S.rowHead },
@@ -590,51 +862,81 @@ window.__ModuleLoader__.load({
           body,
         )
 
-        const claudeBody = state.status === 'ready'
+        const claudeBody = scan.status === 'ready'
           ? h('div', null,
             h('div', { style: S.statusRow },
-              h('span', { style: state.claudeMd ? S.dotOk : S.dotIdle, 'aria-hidden': 'true' }),
-              h('span', null, state.claudeMd ? t('claudeFound') : t('claudeMissing')),
+              h('span', { style: scan.claudeMd ? S.dotOk : S.dotIdle, 'aria-hidden': 'true' }),
+              h('span', null, scan.claudeMd ? t('claudeFound') : t('claudeMissing')),
             ),
-            state.claudePreview.length > 0
-              ? h('div', { style: { ...S.rowDesc, padding: '0 16px 13px' }, title: state.claudePreview }, state.claudePreview)
+            scan.claudePreview.length > 0
+              ? h('div', { style: { ...S.rowDesc, padding: '0 16px 13px' }, title: scan.claudePreview }, scan.claudePreview)
               : null,
           )
           : h('div', { style: S.mute }, t('scanning'))
 
+        const header = h('header', { style: S.header },
+          h('div', { style: S.mark, 'aria-hidden': 'true' }, h(ClaudeMark, { size: 22 })),
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+              h('h1', { style: S.title }, t('title')),
+              bridgeReady
+                ? h('span', { style: enabled ? S.stateOn : S.stateOff }, enabled ? t('statusOn') : t('statusOff'))
+                : null,
+            ),
+            h('p', { style: S.subtitle }, t('subtitle')),
+          ),
+        )
+
+        if (!enabled) {
+          let notice
+          if (bridge.status === 'error') {
+            notice = h('div', { style: S.disabledBox },
+              h('h2', { style: S.disabledTitle }, t('stateError')),
+            )
+          } else if (!bridgeReady) {
+            notice = h('div', { style: S.disabledBox }, h('p', { style: S.note }, t('checkingState')))
+          } else {
+            notice = h('div', { style: S.disabledBox },
+              h('h2', { style: S.disabledTitle }, t('disabledTitle')),
+              h('p', { style: S.note }, t('disabledHint')),
+              h('p', { style: S.note }, t('disabledNote')),
+            )
+          }
+          return h('div', { style: S.page },
+            h('div', { style: S.inner },
+              header,
+              h('section', { style: S.card, 'data-claude-bridge': bridge.status }, notice),
+            ),
+          )
+        }
+
         return h('div', { style: S.page },
           h('div', { style: S.inner },
-            h('header', { style: S.header },
-              h('div', { style: S.mark, 'aria-hidden': 'true' }, h(ClaudeMark, { size: 22 })),
-              h('div', { style: { minWidth: 0 } },
-                h('h1', { style: S.title }, t('title')),
-                h('p', { style: S.subtitle }, t('subtitle')),
-              ),
-            ),
+            header,
             h('div', { style: S.toolbar },
               h('div', { style: S.pathWrap },
                 h('span', { style: S.pathLabel }, t('pathLabel')),
-                h('span', { style: S.pathValue, title: state.cwd || cwd || '' }, state.cwd || cwd || '—'),
+                h('span', { style: S.pathValue, title: scan.cwd || cwd || '' }, scan.cwd || cwd || '—'),
               ),
               h('button', {
                 type: 'button',
                 style: S.button,
                 onClick: () => setNonce((value) => value + 1),
-                disabled: state.status === 'loading',
+                disabled: scan.status === 'loading',
               }, t('refresh')),
             ),
             statusLine !== undefined
               ? h('div', { style: S.card }, h('div', { style: S.statusRow },
                 h('span', { style: S.dotIdle, 'aria-hidden': 'true' }),
                 h('span', null, statusLine),
-                state.status === 'error' && state.error.length > 0
-                  ? h('span', { style: S.errorText }, state.error)
+                scan.status === 'error' && scan.error.length > 0
+                  ? h('span', { style: S.errorText }, scan.error)
                   : null,
               ))
               : null,
             card(t('claudeTitle'), undefined, claudeBody),
-            card(t('skillsTitle'), `${state.skills.length} ${t('countSkills')}`, renderRows(state.skills, t('skillsEmpty'), 'skill')),
-            card(t('agentsTitle'), `${state.agents.length} ${t('countAgents')}`, renderRows(state.agents, t('agentsEmpty'), 'agent')),
+            card(t('skillsTitle'), `${scan.skills.length} ${t('countSkills')}`, renderRows(scan.skills, t('skillsEmpty'), 'skill')),
+            card(t('agentsTitle'), `${scan.agents.length} ${t('countAgents')}`, renderRows(scan.agents, t('agentsEmpty'), 'agent')),
             h('p', { style: S.note }, t('agentsNote')),
             h('p', { style: S.note }, t('modelNote')),
           ),
@@ -667,6 +969,100 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The compact global switch shown in the sidebar panel list's More menu.
+     * It is the only control that enables or disables the Claude Bridge.
+     *
+     * @param {any} props - owner share, including the localized `t`.
+     * @returns {any} the switch row.
+     */
+    function ClaudeBridgeSwitch(props) {
+      const t = typeof props.t === 'function' ? props.t : (key) => en[key] || key
+      const state = useBridgeState()
+      const confirmed = state.status === 'ready' || state.status === 'saving'
+      const enabled = confirmed && state.enabled === true
+      const busy = state.status === 'idle' || state.status === 'loading' || state.status === 'saving'
+      const failed = state.status === 'error'
+      const title = failed
+        ? t('switchError')
+        : state.status === 'idle' || state.status === 'loading'
+          ? t('switchLoading')
+          : state.status === 'saving'
+            ? t('switchSaving')
+            : enabled ? t('switchOn') : t('switchOff')
+      const label = failed ? `${t('switchLabel')} · ${t('switchRetry')}` : t('switchLabel')
+      return h('button', {
+        type: 'button',
+        role: confirmed ? 'switch' : 'button',
+        'aria-checked': confirmed ? enabled : undefined,
+        'aria-label': failed ? t('switchError') : t('switchAria'),
+        'aria-busy': busy ? true : undefined,
+        'aria-disabled': busy ? true : undefined,
+        title,
+        onClick: () => {
+          if (busy) return
+          if (failed) retryBridge()
+          else switchBridge(!enabled)
+        },
+        'data-claude-bridge-switch': state.status,
+        style: {
+          ...S.switchButton,
+          ...(busy ? { opacity: 0.6, cursor: 'default' } : {}),
+          ...(failed ? { color: 'var(--dsw-alias-state-error-primary)' } : {}),
+        },
+      },
+      h('span', { style: S.switchLabel }, label),
+      h('span', { 'aria-hidden': 'true', style: { ...S.track, ...(enabled ? S.trackOn : {}) } },
+        h('span', { style: { ...S.thumb, ...(enabled ? S.thumbOn : {}) } })))
+    }
+
+    /**
+     * Keep a panel failure visible instead of blanking the main column.
+     * React error boundaries have to be class components.
+     */
+    class ClaudeBridgeBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error) {
+        try {
+          console.error('claude-bridge: panel failed', error)
+        } catch {
+          // A missing console must not hide the fallback UI.
+        }
+      }
+
+      render() {
+        if (this.state.error !== null && this.state.error !== undefined) {
+          const message = this.state.error && typeof this.state.error.message === 'string'
+            ? this.state.error.message
+            : String(this.state.error)
+          return h('div', {
+            style: {
+              padding: '24px 32px',
+              color: 'var(--dsw-alias-state-error-primary)',
+              fontSize: 13,
+              lineHeight: '20px',
+              whiteSpace: 'pre-wrap',
+            },
+          }, `Claude Bridge panel error: ${message}`)
+        }
+        return this.props.children
+      }
+    }
+
+    function withClaudeBridgeBoundary(Component) {
+      return function ClaudeBridgeBounded(props) {
+        return h(ClaudeBridgeBoundary, null, h(Component, props))
+      }
+    }
+
+    /**
      * Register the dictionaries, the left-sidebar entry and the main page.
      *
      * @param {any} ctx - the Client Cordis context.
@@ -685,7 +1081,7 @@ window.__ModuleLoader__.load({
       addDictionary('ru', ru)
       addDictionary('zh', zh)
       const t = ctx.locale.bind(NS)
-      const Panel = createPanel(ctx)
+      const Panel = withClaudeBridgeBoundary(createPanel(ctx))
       ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
         key: PANEL_ID,
@@ -698,10 +1094,17 @@ window.__ModuleLoader__.load({
         locale: NS,
         label: () => t('panel'),
       }, ClaudeMark))
+      ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+        name: 'sidebar.panellist.actions',
+        id: 'claude-bridge-switch',
+        order: 100,
+        locale: NS,
+        label: () => t('switchLabel'),
+      }, ClaudeBridgeSwitch))
     }
 
     return {
-      inject: ['slots', 'locale', 'remote'],
+      inject: ['slots', 'locale', 'remote', 'remote.workspaceFiles'],
       apply,
     }
   },
