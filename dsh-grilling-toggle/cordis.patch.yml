@@ -1,0 +1,5 @@
+# Grilling mode: a per-session clarification switch and a system-prompt
+# instruction that is present only while the switch is on.
+- insert:
+    - id: grilling-toggle
+      name: '@local/dsh-grilling-toggle'

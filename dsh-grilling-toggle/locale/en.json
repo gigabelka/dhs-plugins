@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "grilling",
+    "description": "Adds a grilling switch to the composer tool row, immediately after the Russian-English bridge switch. It is off by default in every session and the choice is stored per session. When on, DSH adds a clarification-first instruction to that session's system prompt on every model step: the instruction tells the model to map unresolved decisions as a design tree, ask a numbered round of questions with a recommended answer for each, and wait for the user's answers before continuing. It tells the model to look up discoverable facts itself, not to act until the user confirms a shared understanding, and to stop asking once the task and decisions are settled. Switching it off removes the instruction on the next model step. This changes model instructions only; it does not call another model, add tools, or send data elsewhere, and model compliance is not guaranteed."
+  }
+}
