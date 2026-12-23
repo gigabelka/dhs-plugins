@@ -710,7 +710,7 @@ function loadSelections(stateFile) {
       return new Map(Object.entries(parsed.selections).filter(([key, value]) => isSessionId(key) && typeof value === 'string'))
     }
   } catch {
-    // Missing or malformed state is not an error: every Session then starts with "all".
+    // Missing or malformed state is not an error: every Session then starts with "off".
   }
   return new Map()
 }
@@ -755,8 +755,9 @@ export function apply(ctx, rawConfig) {
     const currentIndex = ensureIndex()
     const explicit = selections.has(sessionId)
     // Sessions without an explicit choice start disabled on the Host. The
-    // interactive picker makes its own "all sources" choice explicit on mount;
-    // a delegated session that never showed the picker stays safely off.
+    // interactive picker makes its own visible default (off for a new session)
+    // explicit on mount; a delegated session that never showed the picker
+    // stays safely off.
     const selection = effectiveSelection(currentIndex, selections.get(sessionId) ?? 'off')
     return {
       ok: true,

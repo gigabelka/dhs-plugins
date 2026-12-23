@@ -317,12 +317,11 @@ window.__ModuleLoader__.load({
                 || (Array.isArray(data.sources) && data.sources.some(source => source.id === cached)))
               // Host sessions without an explicit choice start off (so a
               // delegated session cannot inherit "all"). The interactive
-              // picker turns its own visible default — cached choice or all
-              // sources — into an explicit selection as soon as it mounts.
-              const desired = valid ? cached : 'all'
-              if (desired !== data.selection) {
-                data = await postJson('/select', { sessionId, selection: desired }, controller.signal)
-              }
+              // picker turns its own visible default — cached choice or off —
+              // into an explicit selection as soon as it mounts. A new session
+              // deliberately starts without a knowledge base.
+              const desired = valid ? cached : 'off'
+              data = await postJson('/select', { sessionId, selection: desired }, controller.signal)
             }
             if (cancelled) return
             if (data.available) writeCache(cacheKey, data.selection)

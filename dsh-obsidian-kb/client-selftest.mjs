@@ -25,7 +25,7 @@ function textOf(node) {
   return textOf(node.props ? node.props.children : [])
 }
 
-const hooks = { list: [], index: 0 }
+const hooks = { list: [], index: 0, effects: null, pending: [], rerender: null }
 const React = {
   Fragment: Symbol('Fragment'),
   createElement(type, props, ...children) {
@@ -34,16 +34,35 @@ const React = {
   useState(initial) {
     const slot = hooks.index++
     if (!(slot in hooks.list)) hooks.list[slot] = typeof initial === 'function' ? initial() : initial
-    return [hooks.list[slot], value => { hooks.list[slot] = typeof value === 'function' ? value(hooks.list[slot]) : value }]
+    return [hooks.list[slot], value => {
+      hooks.list[slot] = typeof value === 'function' ? value(hooks.list[slot]) : value
+      if (hooks.rerender) hooks.rerender()
+    }]
   },
-  useEffect() {},
+  useEffect(effect, deps) {
+    const slot = hooks.index++
+    if (hooks.effects === null) return
+    const previous = hooks.effects[slot]
+    const changed = previous === undefined || deps === undefined || previous.deps === undefined
+      || deps.length !== previous.deps.length || deps.some((value, index) => !Object.is(value, previous.deps[index]))
+    if (!changed) return
+    if (previous?.cleanup) previous.cleanup()
+    const record = { deps, cleanup: null }
+    hooks.effects[slot] = record
+    hooks.pending.push(() => { record.cleanup = effect() })
+  },
   useCallback(fn) { return fn },
   useMemo(fn) { return fn() },
 }
 
 let definition = null
+const storage = new Map()
 globalThis.window = {
   __ModuleLoader__: { load(value) { definition = value } },
+  localStorage: {
+    getItem(key) { return storage.has(key) ? storage.get(key) : null },
+    setItem(key, value) { storage.set(key, String(value)) },
+  },
 }
 await import('./client.js')
 assert.equal(definition.id, '@local/dsh-obsidian-kb')
@@ -77,6 +96,8 @@ const t = ctx.locale.bind()
 function render(component, props) {
   hooks.index = 0
   hooks.list = []
+  hooks.effects = null
+  hooks.rerender = null
   return textOf(component({ t, ...props }))
 }
 
@@ -204,5 +225,129 @@ assert.match(many, /«Заметка 1», «Заметка 2», «Заметка
 const noMeta = badge([{ kind: 'tool-result', name: 'kb_search', isError: false, meta: undefined, content: [], subCalls: [] }])
 assert.match(noMeta, /Не удалось обратиться к базе знаний/)
 assert.match(badge([searchResultBlock(searchOkMeta)], 2), /База знаний в этом ответе не использовалась/)
+
+function findNode(node, predicate) {
+  if (!node || typeof node !== 'object') return null
+  if (predicate(node)) return node
+  for (const child of node.props?.children ?? []) {
+    const found = findNode(child, predicate)
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * Mount the real SourcePicker with enough hook scheduling to run its async
+ * state load. The fake Host mirrors the real per-session state contract.
+ */
+async function mountSourcePicker(sessionId) {
+  hooks.index = 0
+  hooks.list = []
+  hooks.effects = []
+  hooks.pending = []
+  let scheduled = false
+  let tree = null
+  let done = false
+  return new Promise((resolve, reject) => {
+    const finish = error => {
+      if (done) return
+      done = true
+      clearTimeout(timeout)
+      hooks.rerender = null
+      for (const effect of hooks.effects) {
+        if (effect?.cleanup) effect.cleanup()
+      }
+      if (error) reject(error)
+      else resolve(tree)
+    }
+    const timeout = setTimeout(() => finish(new Error('source picker did not reach a settled state')), 5000)
+    const renderOnce = () => {
+      scheduled = false
+      if (done) return
+      try {
+        hooks.index = 0
+        hooks.pending = []
+        tree = source({ sessionId, t })
+        const pendingEffects = hooks.pending
+        hooks.pending = []
+        for (const run of pendingEffects) run()
+        const phase = hooks.list[1]?.phase
+        if (phase === 'ready' || phase === 'error') finish()
+      } catch (error) {
+        finish(error)
+      }
+    }
+    hooks.rerender = () => {
+      if (scheduled || done) return
+      scheduled = true
+      queueMicrotask(renderOnce)
+    }
+    renderOnce()
+  })
+}
+
+const sources = [
+  { id: 'vault:CSharp', label: 'CSharp and .NET', count: 552 },
+  { id: 'vault:Web', label: 'Web Development', count: 271 },
+]
+const hostSelections = new Map()
+const fetchCalls = []
+globalThis.fetch = async (url, options) => {
+  const body = JSON.parse(options.body)
+  fetchCalls.push({ url, body })
+  if (url === '/api/dsh-obsidian-kb/state') {
+    const explicit = hostSelections.has(body.sessionId)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, available: true, error: '', sources, total: 823,
+        selection: hostSelections.get(body.sessionId) ?? 'off', explicit,
+      }),
+    }
+  }
+  if (url === '/api/dsh-obsidian-kb/select') {
+    hostSelections.set(body.sessionId, body.selection)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, available: true, error: '', sources, total: 823,
+        selection: body.selection, explicit: true,
+      }),
+    }
+  }
+  throw new Error(`unexpected URL: ${url}`)
+}
+
+storage.clear()
+hostSelections.clear()
+fetchCalls.length = 0
+
+// A brand-new interactive session must visibly and effectively default to off.
+const freshTree = await mountSourcePicker('session-default-off')
+const freshSelect = findNode(freshTree, node => node.type === 'select')
+assert.ok(freshSelect, 'the source picker is rendered')
+assert.equal(freshSelect.props.value, 'off', 'a new session defaults to not using the knowledge base')
+assert.match(textOf(freshTree), /ответы без базы знаний/)
+assert.deepEqual(fetchCalls.map(call => call.url), [
+  '/api/dsh-obsidian-kb/state',
+  '/api/dsh-obsidian-kb/select',
+])
+assert.equal(fetchCalls[1].body.selection, 'off', 'the picker makes its off default explicit')
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), 'off')
+
+// A previously cached choice for the same session is still restored when the
+// Host has no explicit record for it (for example after the state file reset).
+storage.set('dsh-obsidian-kb:selection:session-cached-all', 'all')
+const cachedTree = await mountSourcePicker('session-cached-all')
+assert.equal(findNode(cachedTree, node => node.type === 'select').props.value, 'all')
+assert.equal(hostSelections.get('session-cached-all'), 'all')
+
+// One session enabling all sources must not change another new session's default.
+hostSelections.set('session-enabled', 'all')
+storage.set('dsh-obsidian-kb:selection:session-enabled', 'all')
+const separateTree = await mountSourcePicker('session-separate-off')
+assert.equal(findNode(separateTree, node => node.type === 'select').props.value, 'off')
 
 console.log('ok — obsidian-kb client selftest passed')
