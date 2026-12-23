@@ -1,0 +1,39 @@
+{
+  "name": "@local/dsh-ru-en-bridge",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Russian-English bridge: a dedicated sidebar page plus an optional per-session mode for ordinary DSH sessions. A separate translator model turns Russian prompts into English before the main model receives them and translates answers back into Russian for reading. Each session has an RU⇄EN switch, off by default.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "selftest.mjs",
+    "client-selftest.mjs"
+  ],
+  "scripts": {
+    "test": "node selftest.mjs && node client-selftest.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

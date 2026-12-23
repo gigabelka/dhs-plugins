@@ -1,0 +1,5 @@
+# Russian-English bridge: a dedicated sidebar page with a Russian -> English ->
+# Russian model pipeline, visible raw-answer language, and an on-page switch.
+- insert:
+    - id: ru-en-bridge
+      name: '@local/dsh-ru-en-bridge'

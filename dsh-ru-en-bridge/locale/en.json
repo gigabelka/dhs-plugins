@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Russian-English bridge",
+    "description": "Adds a Russian-English bridge: a dedicated sidebar page with its own text-only conversation, and an optional per-session mode for ordinary DSH chat sessions. A separate translator model turns Russian prompts into English before the main model receives them and translates answers back into Russian for reading. Every session has an RU⇄EN switch off by default; the choice is stored per session. In session mode the Russian original stays in the message metadata and answers remain in English in the session log. On the standalone page each reply shows the raw answer's language, the translation's language, and an Original toggle; settings and history stay in browser local storage."
+  }
+}

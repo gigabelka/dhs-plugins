@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Russian-English bridge">
+  <rect x="4" y="6.6" width="19" height="12.2" rx="3.6" fill="#edf3ff" stroke="#4f7fe0" stroke-width="1.8"/>
+  <path d="M9 18.8 5.8 22.7l5.9-3.9Z" fill="#edf3ff" stroke="#4f7fe0" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M8 10.5h8.6M8 13.8h11.7" fill="none" stroke="#4f7fe0" stroke-width="1.5" stroke-linecap="round" opacity=".78"/>
+  <rect x="13.5" y="17" width="18.5" height="11.9" rx="3.6" fill="#3a86e6"/>
+  <path d="M27 28.9 30.2 32.8l-5.9-3.9Z" fill="#3a86e6"/>
+  <path d="M18 20.8h9.3M18 24.1h6.2" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" opacity=".95"/>
+</svg>
