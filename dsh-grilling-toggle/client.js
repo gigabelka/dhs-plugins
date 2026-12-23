@@ -40,52 +40,6 @@ window.__ModuleLoader__.load({
     }
 
     const S = {
-      toggle: {
-        appearance: 'none',
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 26,
-        padding: '0 9px',
-        border: '1px solid var(--dsw-alias-border-l1)',
-        borderRadius: 999,
-        background: 'transparent',
-        color: 'var(--dsw-alias-label-secondary)',
-        fontSize: 12,
-        lineHeight: '18px',
-        fontFamily: 'inherit',
-        cursor: 'pointer',
-        whiteSpace: 'nowrap',
-        flex: 'none',
-      },
-      toggleOn: {
-        borderColor: 'var(--dsw-alias-brand-primary)',
-        background: 'var(--dsw-alias-bg-layer-2)',
-        color: 'var(--dsw-alias-brand-primary)',
-      },
-      track: {
-        position: 'relative',
-        width: 20,
-        height: 12,
-        borderRadius: 999,
-        background: 'var(--dsw-alias-border-l2)',
-        flex: 'none',
-      },
-      trackOn: {
-        background: 'var(--dsw-alias-state-success-primary)',
-      },
-      thumb: {
-        position: 'absolute',
-        top: 2,
-        left: 2,
-        width: 8,
-        height: 8,
-        borderRadius: '50%',
-        background: 'var(--dsw-alias-bg-base)',
-      },
-      thumbOn: {
-        transform: 'translateX(8px)',
-      },
       liveStatus: {
         position: 'absolute',
         width: 1,
@@ -98,6 +52,107 @@ window.__ModuleLoader__.load({
         border: 0,
       },
     }
+
+    // Keep in sync with dsh-ru-en-bridge/client.js: both plugins render the
+    // same DSH-style composer chip. The host owns these theme tokens in light
+    // and dark themes; the switch is local because client plugins are standalone.
+    const TOGGLE_CHIP_CSS = `
+      .dsh-plugin-toggle-chip {
+        appearance: none;
+        box-sizing: border-box;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        gap: 8px;
+        height: 28px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: var(--dsw-radius-sm);
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font-family: var(--dsw-font-family, inherit);
+        font-size: 13px;
+        line-height: 20px;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+      .dsh-plugin-toggle-chip[data-active='true'] {
+        background: var(--dsw-alias-state-business-tertiary);
+        color: var(--dsw-alias-state-business-primary);
+      }
+      .dsh-plugin-toggle-chip[data-error='true'] {
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .dsh-plugin-toggle-chip[data-busy='true'] {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .dsh-plugin-toggle-chip__track {
+        position: relative;
+        display: block;
+        flex: none;
+        width: 28px;
+        height: 16px;
+        border-radius: 999px;
+        background: var(--dsw-alias-border-l3);
+        transition: background-color 120ms ease;
+      }
+      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__track {
+        background: var(--dsw-alias-state-business-primary);
+      }
+      .dsh-plugin-toggle-chip[data-error='true'] .dsh-plugin-toggle-chip__track {
+        background: var(--dsw-alias-state-error-primary);
+      }
+      .dsh-plugin-toggle-chip__thumb {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--dsw-alias-switch-thumb);
+        transition: transform 120ms ease, background-color 120ms ease;
+      }
+      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__thumb {
+        transform: translateX(12px);
+        background: var(--dsw-alias-label-primary-foreground);
+      }
+      .dsh-plugin-toggle-chip[data-error='true'][data-active='true'] {
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+      }
+      @media (hover: hover) {
+        .dsh-plugin-toggle-chip[data-active='false']:hover:not(:disabled):not([aria-disabled='true']) {
+          background: var(--dsw-alias-interactive-bg-hover);
+        }
+        .dsh-plugin-toggle-chip[data-active='true']:hover:not(:disabled):not([aria-disabled='true']) {
+          background: color-mix(
+            in srgb,
+            var(--dsw-alias-state-business-tertiary),
+            var(--dsw-alias-state-business-primary) 6%
+          );
+        }
+        .dsh-plugin-toggle-chip[data-error='true']:hover:not(:disabled):not([aria-disabled='true']) {
+          background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+        }
+      }
+      .dsh-plugin-toggle-chip:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+        outline-offset: 2px;
+      }
+      .dsh-plugin-toggle-chip:disabled {
+        cursor: default;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .dsh-plugin-toggle-chip,
+        .dsh-plugin-toggle-chip__track,
+        .dsh-plugin-toggle-chip__thumb {
+          transition: none;
+        }
+      }
+    `
 
     /**
      * Make one same-origin JSON request.
@@ -295,17 +350,16 @@ window.__ModuleLoader__.load({
         },
         'data-grilling-toggle': sessionId,
         'data-grilling-status': state.status,
-        style: {
-          ...S.toggle,
-          ...(enabled ? S.toggleOn : {}),
-          ...(busy ? { opacity: 0.6, cursor: 'default' } : {}),
-          ...(failed ? { borderColor: 'var(--dsw-alias-state-error-primary)' } : {}),
-        },
+        'data-active': enabled ? 'true' : 'false',
+        'data-busy': busy ? 'true' : 'false',
+        'data-error': failed ? 'true' : 'false',
+        className: 'dsh-plugin-toggle-chip',
       },
-      h('span', { 'aria-hidden': 'true', style: { ...S.track, ...(enabled ? S.trackOn : {}) } },
-        h('span', { style: { ...S.thumb, ...(enabled ? S.thumbOn : {}) } })),
+      h('span', { 'aria-hidden': 'true', className: 'dsh-plugin-toggle-chip__track' },
+        h('span', { className: 'dsh-plugin-toggle-chip__thumb' })),
       h('span', null, label))
       return h('span', { style: { display: 'inline-flex', alignItems: 'center' } },
+        h('style', null, TOGGLE_CHIP_CSS),
         button,
         h('span', { role: 'status', 'aria-live': 'polite', style: S.liveStatus }, title))
     }

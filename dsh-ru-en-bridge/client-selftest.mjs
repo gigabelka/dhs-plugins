@@ -180,12 +180,21 @@ globalThis.fetch = async (url, init) => {
 let sessionTree = render(sessionToggle.component, { sessionId: 'session-1', t })
 let sessionSwitch = find(sessionTree, (node) => node.props?.role === 'switch')
 assert.ok(sessionSwitch !== undefined, 'the session switch renders with role=switch')
+assert.equal(sessionSwitch.props.className, 'dsh-plugin-toggle-chip', 'the composer switch uses the shared DSH chip class')
 assert.equal(sessionSwitch.props['aria-checked'], false, 'the session bridge is off by default')
+assert.equal(sessionSwitch.props['data-active'], 'false', 'the off switch exposes its resting visual state')
 assert.equal(sessionSwitch.props['aria-label'], 'Enable or disable the Russian-English bridge for this session')
+assert.ok(find(sessionTree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__track') !== undefined)
+assert.ok(find(sessionTree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__thumb') !== undefined)
+const sessionToggleStyle = find(sessionTree, (node) => node.type === 'style')
+assert.match(sessionToggleStyle.props.children, /--dsw-alias-state-business-tertiary/)
+assert.match(sessionToggleStyle.props.children, /--dsw-alias-switch-thumb/)
+assert.match(sessionToggleStyle.props.children, /--dsw-radius-sm/)
 sessionSwitch.props.onClick()
 sessionTree = render(sessionToggle.component, { sessionId: 'session-1', t })
 sessionSwitch = find(sessionTree, (node) => node.props?.role === 'switch')
 assert.equal(sessionSwitch.props['aria-checked'], true, 'the click turns the session switch on')
+assert.equal(sessionSwitch.props['data-active'], 'true', 'the on switch exposes its active visual state')
 assert.equal(fetches.length, 1, 'the switch asks the Host for this session')
 assert.match(fetches[0].url, /\/session-enable$/)
 assert.deepEqual(JSON.parse(fetches[0].init.body), { sessionId: 'session-1', enabled: true })
@@ -196,6 +205,7 @@ assert.equal(
   true,
   'the Host response keeps the switch on',
 )
+assert.equal(find(sessionTree, (node) => node.props?.role === 'switch').props['data-busy'], 'false')
 delete globalThis.fetch
 
 // The turn-tail owner passes a TurnLocation object, not a number. A historical
