@@ -178,7 +178,7 @@ assert.equal(control.props['data-grilling-toggle'], 'session-1')
 assert.equal(control.props['aria-label'], 'Enable or disable grilling mode for this session')
 assert.match(control.props.title, /off for this session/i)
 assert.equal(find(tree, (node) => node.props?.role === 'status')?.props.children,
-  'Grilling mode is off for this session. Click to instruct the model to ask until the task is clear.')
+  'Grilling mode is off for this session. Click to instruct the model to ask one question at a time through answer selectors until the task is clear.')
 
 control.props.onClick()
 tree = await settle(toggle.component, { sessionId: 'session-1', t })
@@ -186,6 +186,8 @@ control = find(tree, (node) => node.type === 'button' && 'data-grilling-toggle' 
 assert.equal(control.props['aria-checked'], true, 'the click turns the Session switch on')
 assert.match(control.props.title, /on for this session/i)
 assert.match(control.props.title, /instructed to ask/i)
+assert.match(control.props.title, /answer selectors/i)
+assert.match(control.props.title, /wait for each answer/i)
 assert.ok(fetches.some((entry) => entry.url.endsWith('/session-enable')
   && JSON.parse(entry.init.body).sessionId === 'session-1'
   && JSON.parse(entry.init.body).enabled === true), 'the switch asks the Host for this Session only')

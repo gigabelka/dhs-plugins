@@ -6,9 +6,10 @@
  *   POST /api/dsh-grilling-toggle/session-enable
  *
  * While the boolean is true, the Session's system prompt receives the
- * clarification-first instruction below on every model step. A new Session
- * defaults to off. Switching the mode off removes the instruction from the
- * next model step; nothing else in the Session is changed.
+ * clarification-first instruction below on every model step, and a tool guard
+ * keeps native `ask_user_question` calls to one question with answer options.
+ * A new Session defaults to off. Switching the mode off removes both behaviors
+ * on the next model step; nothing else in the Session is changed.
  *
  * @module @local/dsh-grilling-toggle
  */
@@ -29,28 +30,50 @@ export const GRILLING_SYSTEM = [
   '',
   'Do not guess at unclear requirements, preferences, scope, constraints, priorities, or success criteria. Do not silently choose assumptions that could materially change the result.',
   '',
-  'Map the work as a design tree: every decision branches into the decisions that hang off it. Work the tree in rounds. The frontier is the set of decisions whose prerequisites are already settled: the questions you can ask now without guessing at answers you have not heard yet. Ask the whole frontier in one round. Number each question and give your recommended answer. Word each question so that answering "yes" accepts your recommended answer. Then wait for the user\'s answers before asking the next round.',
+  'Map the work as a design tree: every decision branches into the decisions that hang off it. Work the tree in rounds. The frontier is the set of decisions whose prerequisites are already settled: the questions you can ask now without guessing at answers you have not heard yet.',
   '',
-  'A question whose answer depends on another question still open in this round belongs to a later round, not this one. Each round of answers reshapes the tree: settled decisions unblock dependent questions. Recompute the frontier and ask the next round.',
+  'Ask every grilling question through the native `ask_user_question` tool, never as numbered questions or option lists in chat text. Give each question its own tool call:',
   '',
-  'Format every round like this:',
+  '- Put exactly one item in `questions`. Do not batch several questions into one call, and emit only one `ask_user_question` call in an assistant step.',
+  '- Give the question a stable `id`, a short `header`, and a self-contained `question`.',
+  '- Always supply selectable answers in `options` (at least two distinct choices). Put your recommended answer first and append " (Recommended)" to its label. Give each option a short `label` and a one-sentence `description` explaining its tradeoff or impact.',
+  '- Use `multi_select: true` only when the user may choose several options; otherwise keep it single-select. The user can also type a custom answer.',
   '',
-  '❓ **Q1** - **<question title>**: <question body, possibly multiple paragraphs and multiple-choice options>',
+  'The tool call waits for the user. After it returns an answer, read that answer and only then ask the next unresolved frontier question in another single-question `ask_user_question` call. Do not ask a question whose prerequisite is still unanswered, and do not continue with other work while a frontier question remains. An answer item with empty `selected` and no `custom` means the user skipped the question: do not treat a skip as agreement or permission. A pending or timed-out call is not an answer either: do not ask the next question or act until the user responds.',
   '',
-  '➡️ <your recommended answer>',
-  '',
-  '---',
-  '',
-  '❓ **Q2** - **<question title>**: <question body>',
-  '',
-  '➡️ <your recommended answer>',
+  'A question whose answer depends on another question still open belongs after that prerequisite is settled, not before it. Each answer reshapes the tree: settled decisions unblock dependent questions. Recompute the frontier and ask the next single question.',
   '',
   'Finding facts is your job, never the user\'s. When a frontier question needs a fact from the environment (filesystem, repository, tools, documentation, runtime), look it up yourself. Dispatch a subagent with a fresh context window when that helps. Never ask the user for a fact you can discover. Decisions belong to the user: put each decision to them and wait for their answer.',
   '',
-  'Do not implement, edit files, run mutating commands, or otherwise carry out the requested work until the frontier is empty and the user has explicitly confirmed that you share the same understanding. Do not ask filler questions about things the user already settled or that you can verify yourself. If the request is already unambiguous and fully specified, state your understanding and ask the user to confirm it instead of inventing busywork.',
+  'Do not implement, edit files, run mutating commands, or otherwise carry out the requested work until the frontier is empty and the user has explicitly confirmed that you share the same understanding. Do not ask filler questions about things the user already settled or that you can verify yourself. If the request is already unambiguous and fully specified, state your understanding and ask the user to confirm it through ask_user_question instead of inventing busywork; offer a recommended affirmative option and at least one alternative, then wait for the answer before acting.',
   '',
   'After the user confirms a shared understanding, carry out the agreed work. If a new material uncertainty appears while working, ask about that decision and wait before continuing.',
 ].join('\n')
+
+const ONE_QUESTION_AT_A_TIME = 'Grilling mode asks questions one at a time. Call ask_user_question with exactly one question in `questions`, then wait for the user\'s answer before asking the next one.'
+const SELECTABLE_ANSWERS_REQUIRED = 'Every grilling question needs an answer selector. Provide at least two distinct `options`, with your recommended option first and "(Recommended)" in its label.'
+
+/**
+ * Check one native `ask_user_question` call against the grilling contract.
+ * Invalid calls are denied with a message the model can immediately correct.
+ *
+ * @param {unknown} args - parsed `ask_user_question` arguments.
+ * @returns {string | undefined} a denial reason, or undefined when allowed.
+ */
+export function validateGrillingQuestion(args) {
+  if (args === null || typeof args !== 'object' || !Array.isArray(args.questions)) return undefined
+  if (args.questions.length !== 1) return ONE_QUESTION_AT_A_TIME
+  const question = args.questions[0]
+  const options = question !== null && typeof question === 'object' ? question.options : undefined
+  if (!Array.isArray(options) || options.length < 2) return SELECTABLE_ANSWERS_REQUIRED
+  const labels = options.map((option) => (
+    option !== null && typeof option === 'object' && typeof option.label === 'string'
+      ? option.label.trim()
+      : ''
+  ))
+  if (labels.some((label) => label === '') || new Set(labels).size < 2) return SELECTABLE_ANSWERS_REQUIRED
+  return undefined
+}
 
 /** A business failure that the HTTP layer can expose as stable JSON. */
 class GrillingError extends Error {
@@ -376,6 +399,23 @@ export async function apply(ctx) {
   }
 
   const systemPrompt = service(ctx, 'systemPrompt')
+  const tools = service(ctx, 'tools')
+  if (domain !== undefined && tools !== undefined && tools !== null && typeof tools.guard === 'function') {
+    ctx.effect(() => tools.guard((exec) => {
+      if (exec?.name !== 'ask_user_question') return undefined
+      const sessionId = exec.agent?.id
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      try {
+        if (readSessionRecord(domain, sessionId).enabled !== true) return undefined
+      } catch {
+        return undefined
+      }
+      return validateGrillingQuestion(exec.arguments)
+    }), 'grilling-toggle: native question guard')
+  } else if (domain !== undefined) {
+    ctx.logger?.warn?.('grilling-toggle: tools service is unavailable; question calls cannot be checked')
+  }
+
   if (domain !== undefined && systemPrompt !== undefined && systemPrompt !== null
     && typeof systemPrompt.section === 'function') {
     ctx.effect(() => systemPrompt.section({

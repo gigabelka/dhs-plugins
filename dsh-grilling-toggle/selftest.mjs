@@ -12,6 +12,7 @@ import {
   createRouteHandlers,
   getSessionState,
   setSessionEnabled,
+  validateGrillingQuestion,
 } from './index.js'
 
 let passed = 0
@@ -23,19 +24,27 @@ async function check(name, body) {
   process.stdout.write(`ok ${passed} - ${name}\n`)
 }
 
-await check('the instruction covers decisions, rounds, facts, and the confirmation gate', () => {
+await check('the instruction uses one native question at a time with selectable answers', () => {
   assert.match(GRILLING_SYSTEM, /design tree/i)
   assert.match(GRILLING_SYSTEM, /frontier/i)
-  assert.match(GRILLING_SYSTEM, /Ask the whole frontier in one round/i)
-  assert.match(GRILLING_SYSTEM, /Number each question/i)
-  assert.match(GRILLING_SYSTEM, /recommended answer/i)
-  assert.match(GRILLING_SYSTEM, /wait for the user/i)
+  assert.match(GRILLING_SYSTEM, /native `ask_user_question` tool/i)
+  assert.match(GRILLING_SYSTEM, /never as numbered questions or option lists in chat text/i)
+  assert.match(GRILLING_SYSTEM, /exactly one item in `questions`/i)
+  assert.match(GRILLING_SYSTEM, /Do not batch several questions/i)
+  assert.match(GRILLING_SYSTEM, /at least two distinct choices/i)
+  assert.match(GRILLING_SYSTEM, /recommended answer first/i)
+  assert.match(GRILLING_SYSTEM, /" \(Recommended\)"/)
+  assert.match(GRILLING_SYSTEM, /multi_select: true/i)
+  assert.match(GRILLING_SYSTEM, /waits for the user/i)
+  assert.match(GRILLING_SYSTEM, /only then ask the next unresolved frontier question/i)
+  assert.match(GRILLING_SYSTEM, /skipped the question/i)
+  assert.match(GRILLING_SYSTEM, /pending or timed-out call is not an answer/i)
   assert.match(GRILLING_SYSTEM, /Finding facts is your job, never the user/i)
   assert.match(GRILLING_SYSTEM, /Do not implement, edit files, run mutating commands/i)
   assert.match(GRILLING_SYSTEM, /explicitly confirmed/i)
-  assert.match(GRILLING_SYSTEM, /❓ \*\*Q1\*\*/)
-  assert.match(GRILLING_SYSTEM, /➡️/)
+  assert.doesNotMatch(GRILLING_SYSTEM, /\*\*Q1\*\*/, 'the old text questionnaire format is gone')
   assert.match(GRILLING_SYSTEM, /If the request is already unambiguous/i)
+  assert.match(GRILLING_SYSTEM, /confirm it through ask_user_question/i)
 })
 
 /**
@@ -65,12 +74,13 @@ function mockDomain() {
 /**
  * Build a context that records route, prompt, and effect registrations.
  *
- * @returns {{ctx: any, routes: any[], sections: any[], effects: any[], domain: any}} mock context.
+ * @returns {{ctx: any, routes: any[], sections: any[], effects: any[], guards: any[], domain: any}} mock context.
  */
 function mockContext() {
   const routes = []
   const sections = []
   const effects = []
+  const guards = []
   const domain = mockDomain()
   const ctx = {
     get(name) {
@@ -91,6 +101,14 @@ function mockContext() {
           },
         }
       }
+      if (name === 'tools') {
+        return {
+          guard(guard) {
+            guards.push(guard)
+            return () => { guard.disposed = true }
+          },
+        }
+      }
       return undefined
     },
     effect(create) {
@@ -102,7 +120,7 @@ function mockContext() {
     },
     logger: { warn() {} },
   }
-  return { ctx, routes, sections, effects, domain }
+  return { ctx, routes, sections, effects, guards, domain }
 }
 
 await check('a new Session is off and enabling one Session does not affect another', async () => {
@@ -140,8 +158,55 @@ await check('the stored switch survives a new plugin instance using the same dom
   assert.equal((await getSessionState(makeCtx(), { sessionId: 'persisted' })).enabled, true)
 })
 
-await check('apply registers two protected same-origin routes and disposes them', async () => {
-  const { ctx, routes, sections, effects } = mockContext()
+await check('the guard checks native calls only while the Session switch is on', async () => {
+  const { ctx, guards } = mockContext()
+  await apply(ctx)
+  assert.equal(guards.length, 1, 'apply registers one tool guard')
+  const guard = guards[0]
+  const call = (sessionId, args, name = 'ask_user_question') => ({
+    name,
+    agent: { id: sessionId },
+    arguments: args,
+  })
+  const valid = {
+    questions: [{
+      id: 'login-api',
+      header: 'Login API',
+      question: 'Which API should the login form use?',
+      options: [
+        { label: 'DataViz (Recommended)', description: 'Keeps the current primary API.' },
+        { label: 'ASC', description: 'Uses the second configured API.' },
+      ],
+    }],
+  }
+  assert.equal(guard(call('guarded', valid)), undefined, 'a Session with the switch off is untouched')
+  assert.equal(guard(call('guarded', valid, 'another_tool')), undefined, 'other tools are untouched')
+  assert.equal(validateGrillingQuestion({ questions: 'invalid' }), undefined, 'malformed arguments stay with the tool schema')
+
+  await setSessionEnabled(ctx, { sessionId: 'guarded', enabled: true })
+  assert.equal(guard(call('guarded', valid)), undefined, 'one question with two distinct options is allowed')
+  assert.equal(guard(call('guarded', valid, 'another_tool')), undefined, 'other tools remain untouched')
+  assert.match(guard(call('guarded', {
+    questions: [valid.questions[0], { ...valid.questions[0], id: 'second' }],
+  })), /one at a time/i, 'a batch is denied')
+  assert.match(guard(call('guarded', { questions: [] })), /one at a time/i, 'an empty batch is denied')
+  assert.match(guard(call('guarded', {
+    questions: [{ ...valid.questions[0], options: undefined }],
+  })), /answer selector/i, 'a question without options is denied')
+  assert.match(guard(call('guarded', {
+    questions: [{ ...valid.questions[0], options: [{ label: 'Only option' }] }],
+  })), /at least two distinct/i, 'a single option is denied')
+  assert.match(guard(call('guarded', {
+    questions: [{ ...valid.questions[0], options: [{ label: 'Same' }, { label: ' Same ' }] }],
+  })), /at least two distinct/i, 'duplicate options are denied')
+  assert.equal(guard(call('other', valid)), undefined, 'another Session stays untouched')
+
+  await setSessionEnabled(ctx, { sessionId: 'guarded', enabled: false })
+  assert.equal(guard(call('guarded', { questions: [] })), undefined, 'switching off removes the guard')
+})
+
+await check('apply registers two protected same-origin routes, a guard, and disposes them', async () => {
+  const { ctx, routes, sections, effects, guards } = mockContext()
   await apply(ctx)
   assert.deepEqual(routes.map((route) => route.path).sort(), [
     `${API_BASE}/session-enable`,
@@ -151,6 +216,7 @@ await check('apply registers two protected same-origin routes and disposes them'
   for (const dispose of effects) if (typeof dispose === 'function') dispose()
   assert.ok(routes.every((route) => route.disposed === true))
   assert.equal(sections[0].disposed, true)
+  assert.equal(guards[0].disposed, true)
 })
 
 /** @param {http.Server} server - started server. @returns {number} bound port. */

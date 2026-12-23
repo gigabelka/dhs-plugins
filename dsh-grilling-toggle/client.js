@@ -20,8 +20,8 @@ window.__ModuleLoader__.load({
     const en = {
       toggleShort: 'grilling',
       toggleAria: 'Enable or disable grilling mode for this session',
-      toggleOn: 'Grilling mode is on for this session. The model is instructed to ask questions until you share the same understanding, then wait for your confirmation before acting.',
-      toggleOff: 'Grilling mode is off for this session. Click to instruct the model to ask until the task is clear.',
+      toggleOn: 'Grilling mode is on for this session. The model is instructed to ask one question at a time through DSH answer selectors, wait for each answer, then confirm a shared understanding before acting.',
+      toggleOff: 'Grilling mode is off for this session. Click to instruct the model to ask one question at a time through answer selectors until the task is clear.',
       toggleLoading: 'Checking grilling mode…',
       toggleSaving: 'Updating grilling mode…',
       toggleError: 'Could not read or save grilling mode. Click to retry.',
@@ -31,8 +31,8 @@ window.__ModuleLoader__.load({
     const ru = {
       toggleShort: 'grilling',
       toggleAria: 'Включить или выключить режим grilling для этой сессии',
-      toggleOn: 'Режим grilling включён для этой сессии. Модели поручено задавать вопросы, пока вы не придёте к общему пониманию, и ждать подтверждения перед действиями.',
-      toggleOff: 'Режим grilling выключен для этой сессии. Нажмите, чтобы модель спрашивала, пока задача не станет ясной.',
+      toggleOn: 'Режим grilling включён для этой сессии. Модели поручено задавать по одному вопросу через штатные селекторы ответов DSH, ждать каждый ответ и только затем подтверждать общее понимание перед действиями.',
+      toggleOff: 'Режим grilling выключен для этой сессии. Нажмите, чтобы модель задавала по одному вопросу через селекторы ответов, пока задача не станет ясной.',
       toggleLoading: 'Проверяю режим grilling…',
       toggleSaving: 'Обновляю режим grilling…',
       toggleError: 'Не удалось прочитать или сохранить режим grilling. Нажмите, чтобы повторить.',
