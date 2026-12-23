@@ -3,4 +3,4 @@
     - id: obsidian-kb
       name: '@local/dsh-obsidian-kb'
       config:
-        vaultRoot: 'C:\MyProjecs\obsidian\obsidian'
+        vaultRoot: 'C:\MyProjects\obsidian\obsidian'
