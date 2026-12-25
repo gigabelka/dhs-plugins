@@ -19,6 +19,7 @@ let cursor = 0
 let pendingEffects = []
 
 const React = {
+  Fragment: Symbol('Fragment'),
   createElement(type, props, ...children) {
     return { type, props: { ...(props || {}), children: children.length > 1 ? children : children[0] } }
   },
@@ -131,7 +132,7 @@ assert.equal(slots.length, 1, 'the plugin registers exactly one slot entry')
 const toggle = slots[0]
 assert.equal(toggle.options.name, 'conversation.input.left')
 assert.equal(toggle.options.id, 'grilling-toggle')
-assert.equal(toggle.options.order, 31, 'the switch sits immediately after the RU⇄EN bridge entry')
+assert.equal(toggle.options.order, 31, 'the icon sits immediately after the RU⇄EN bridge entry')
 assert.equal(toggle.options.locale, 'grillingToggle')
 assert.equal(toggle.options.label(), 'grilling')
 
@@ -171,21 +172,27 @@ hookStore = []
 let tree = render(toggle.component, { sessionId: 'session-1', t })
 tree = await settle(toggle.component, { sessionId: 'session-1', t })
 let control = find(tree, (node) => node.type === 'button' && 'data-grilling-toggle' in (node.props ?? {}))
-assert.ok(control !== undefined, 'the Session switch renders with role=switch')
-assert.equal(control.props.className, 'dsh-plugin-toggle-chip', 'the composer switch uses the shared DSH chip class')
+assert.ok(control !== undefined, 'the Session toggle renders with role=switch')
+assert.equal(control.props.className, 'dsh-grilling-icon', 'the toggle uses the compact icon-button class')
 assert.equal(control.props.role, 'switch')
 assert.equal(control.props['aria-checked'], false, 'the switch is off by default')
 assert.equal(control.props['data-active'], 'false', 'the off switch exposes its resting visual state')
 assert.equal(control.props['data-busy'], 'false')
 assert.equal(control.props['data-grilling-toggle'], 'session-1')
 assert.equal(control.props['aria-label'], 'Enable or disable grilling mode for this session')
-assert.match(control.props.title, /off for this session/i)
-assert.ok(find(tree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__track') !== undefined)
-assert.ok(find(tree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__thumb') !== undefined)
+assert.equal(control.props.title, undefined, 'the hint is a styled tooltip, not a native title')
+assert.ok(find(control, (node) => typeof node.type === 'function' && node.type.name === 'GrillingGlyph') !== undefined,
+  'the toggle renders its outline glyph component')
+let tooltip = find(tree, (node) => node.props?.role === 'tooltip')
+assert.ok(tooltip !== undefined, 'the toggle renders its tooltip next to the button')
+assert.equal(control.props['aria-describedby'], tooltip.props.id)
+assert.equal(tooltip.props.children, 'grilling · off. Click to turn on.')
 const toggleStyle = find(tree, (node) => node.type === 'style')
-assert.match(toggleStyle.props.children, /--dsw-alias-state-business-tertiary/)
-assert.match(toggleStyle.props.children, /--dsw-alias-switch-thumb/)
+assert.match(toggleStyle.props.children, /--dsw-alias-tooltip-bg/)
+assert.match(toggleStyle.props.children, /--dsw-alias-interactive-bg-hover/)
+assert.match(toggleStyle.props.children, /--dsw-alias-state-business-primary/)
 assert.match(toggleStyle.props.children, /--dsw-radius-sm/)
+assert.match(toggleStyle.props.children, /\.dsh-grilling-icon-wrap:hover \.dsh-grilling-tooltip/)
 assert.equal(find(tree, (node) => node.props?.role === 'status')?.props.children,
   'Grilling mode is off for this session. Click to instruct the model to ask one question at a time through answer selectors until the task is clear.')
 
@@ -194,10 +201,11 @@ tree = await settle(toggle.component, { sessionId: 'session-1', t })
 control = find(tree, (node) => node.type === 'button' && 'data-grilling-toggle' in (node.props ?? {}))
 assert.equal(control.props['aria-checked'], true, 'the click turns the Session switch on')
 assert.equal(control.props['data-active'], 'true', 'the on switch exposes its active visual state')
-assert.match(control.props.title, /on for this session/i)
-assert.match(control.props.title, /instructed to ask/i)
-assert.match(control.props.title, /answer selectors/i)
-assert.match(control.props.title, /wait for each answer/i)
+tooltip = find(tree, (node) => node.props?.role === 'tooltip')
+assert.equal(tooltip.props.children, 'grilling · on. Click to turn off.')
+assert.match(find(tree, (node) => node.props?.role === 'status').props.children, /instructed to ask/i)
+assert.match(find(tree, (node) => node.props?.role === 'status').props.children, /answer selectors/i)
+assert.match(find(tree, (node) => node.props?.role === 'status').props.children, /wait for each answer/i)
 assert.ok(fetches.some((entry) => entry.url.endsWith('/session-enable')
   && JSON.parse(entry.init.body).sessionId === 'session-1'
   && JSON.parse(entry.init.body).enabled === true), 'the switch asks the Host for this Session only')
@@ -252,7 +260,8 @@ tree = await settle(toggle.component, { sessionId: 'write-fail', t })
 control = find(tree, (node) => node.type === 'button' && 'data-grilling-toggle' in (node.props ?? {}))
 assert.equal(control.props.role, 'button', 'a failed save is shown as an error, not a ready switch')
 assert.equal(control.props['data-grilling-status'], 'error')
-assert.match(control.props.title, /Click to retry/i)
+assert.equal(find(tree, (node) => node.props?.role === 'tooltip').props.children,
+  'grilling · error. Click to retry.')
 control.props.onClick()
 tree = await settle(toggle.component, { sessionId: 'write-fail', t })
 control = find(tree, (node) => node.type === 'button' && 'data-grilling-toggle' in (node.props ?? {}))

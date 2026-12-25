@@ -53,6 +53,11 @@ const React = {
   },
   useCallback(fn) { return fn },
   useMemo(fn) { return fn() },
+  useRef(initial) {
+    const slot = hooks.index++
+    if (!(slot in hooks.list)) hooks.list[slot] = { current: initial }
+    return hooks.list[slot]
+  },
 }
 
 let definition = null
@@ -86,6 +91,9 @@ const ctx = {
 plugin.apply(ctx)
 assert.equal(registered.length, 4)
 const source = registered.find(entry => entry.options.id === 'obsidian-kb.source').component
+assert.equal(registered.find(entry => entry.options.id === 'obsidian-kb.source').options.name,
+  'conversation.input.left', 'the source picker belongs to the composer tool row')
+assert.equal(registered.find(entry => entry.options.id === 'obsidian-kb.source').options.order, 32)
 const usage = registered.find(entry => entry.options.id === 'obsidian-kb.usage').component
 const searchView = registered.find(entry => entry.options.key === 'kb_search').component
 const readView = registered.find(entry => entry.options.key === 'kb_read').component
@@ -142,7 +150,7 @@ const offText = render(searchView, {
   block: searchResultBlock({ kb: { kind: 'search', status: 'disabled', query: 'Records', sources: [], message: '' } }),
 })
 assert.match(offText, /База знаний выключена/)
-assert.match(offText, /под полем ввода/)
+assert.match(offText, /нижней строке композера/)
 
 const readingText = render(searchView, { phase: 'start', block: { phase: 'start', argsRaw: '{"query":"Records C#"}' } })
 assert.match(readingText, /Поиск в базе знаний: Records C#/)
@@ -238,7 +246,8 @@ function findNode(node, predicate) {
 
 /**
  * Mount the real SourcePicker with enough hook scheduling to run its async
- * state load. The fake Host mirrors the real per-session state contract.
+ * state load and click-driven popover updates. The fake Host mirrors the real
+ * per-session state contract.
  */
 async function mountSourcePicker(sessionId) {
   hooks.index = 0
@@ -247,43 +256,42 @@ async function mountSourcePicker(sessionId) {
   hooks.pending = []
   let scheduled = false
   let tree = null
-  let done = false
-  return new Promise((resolve, reject) => {
-    const finish = error => {
-      if (done) return
-      done = true
-      clearTimeout(timeout)
+  let unmounted = false
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const renderOnce = () => {
+    if (unmounted) return
+    scheduled = false
+    hooks.index = 0
+    hooks.pending = []
+    tree = source({ sessionId, t })
+    const pendingEffects = hooks.pending
+    hooks.pending = []
+    for (const run of pendingEffects) run()
+  }
+  hooks.rerender = () => {
+    if (scheduled || unmounted) return
+    scheduled = true
+    queueMicrotask(renderOnce)
+  }
+  renderOnce()
+  await settle()
+  await settle()
+  return {
+    get tree() { return tree },
+    async act(action) {
+      action()
+      await settle()
+      await settle()
+    },
+    unmount() {
+      if (unmounted) return
+      unmounted = true
       hooks.rerender = null
       for (const effect of hooks.effects) {
         if (effect?.cleanup) effect.cleanup()
       }
-      if (error) reject(error)
-      else resolve(tree)
-    }
-    const timeout = setTimeout(() => finish(new Error('source picker did not reach a settled state')), 5000)
-    const renderOnce = () => {
-      scheduled = false
-      if (done) return
-      try {
-        hooks.index = 0
-        hooks.pending = []
-        tree = source({ sessionId, t })
-        const pendingEffects = hooks.pending
-        hooks.pending = []
-        for (const run of pendingEffects) run()
-        const phase = hooks.list[1]?.phase
-        if (phase === 'ready' || phase === 'error') finish()
-      } catch (error) {
-        finish(error)
-      }
-    }
-    hooks.rerender = () => {
-      if (scheduled || done) return
-      scheduled = true
-      queueMicrotask(renderOnce)
-    }
-    renderOnce()
-  })
+    },
+  }
 }
 
 const sources = [
@@ -324,12 +332,15 @@ storage.clear()
 hostSelections.clear()
 fetchCalls.length = 0
 
-// A brand-new interactive session must visibly and effectively default to off.
-const freshTree = await mountSourcePicker('session-default-off')
-const freshSelect = findNode(freshTree, node => node.type === 'select')
-assert.ok(freshSelect, 'the source picker is rendered')
-assert.equal(freshSelect.props.value, 'off', 'a new session defaults to not using the knowledge base')
-assert.match(textOf(freshTree), /ответы без базы знаний/)
+// A brand-new interactive session starts collapsed, off, and makes that
+// default explicit without rendering the old under-composer dock.
+const fresh = await mountSourcePicker('session-default-off')
+const freshTrigger = () => findNode(fresh.tree, node => node.props?.className === 'dsh-okb-trigger')
+assert.ok(freshTrigger(), 'the source picker icon is rendered')
+assert.equal(freshTrigger().props['data-active'], 'false', 'a new session defaults to not using the knowledge base')
+assert.equal(freshTrigger().props['aria-expanded'], false, 'the source popover starts closed')
+assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /База знаний выключена/)
+assert.equal(findNode(fresh.tree, node => node.props?.role === 'dialog'), null, 'no popover is rendered while closed')
 assert.deepEqual(fetchCalls.map(call => call.url), [
   '/api/dsh-obsidian-kb/state',
   '/api/dsh-obsidian-kb/select',
@@ -337,17 +348,54 @@ assert.deepEqual(fetchCalls.map(call => call.url), [
 assert.equal(fetchCalls[1].body.selection, 'off', 'the picker makes its off default explicit')
 assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), 'off')
 
+// The icon opens a labelled popover with one radio per source; the off option
+// is selected. Choosing another source persists it and closes the popover.
+await fresh.act(() => freshTrigger().props.onClick())
+assert.equal(freshTrigger().props['aria-expanded'], true, 'clicking the icon opens the source popover')
+const freshDialog = findNode(fresh.tree, node => node.props?.role === 'dialog')
+assert.ok(freshDialog, 'the source popover is rendered')
+assert.equal(freshDialog.props['aria-label'], 'Источник базы знаний')
+assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'off').props.checked, true)
+assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'all').props.checked, false)
+assert.match(textOf(freshDialog), /Все источники · 823/)
+assert.match(textOf(freshDialog), /CSharp and \.NET · 552/)
+assert.match(textOf(freshDialog), /Не использовать базу знаний/)
+assert.match(textOf(freshDialog), /ответы без базы знаний/)
+const allRadio = findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'all')
+await fresh.act(() => allRadio.props.onChange())
+assert.equal(hostSelections.get('session-default-off'), 'all', 'choosing all sources sends the selection to the Host')
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), 'all')
+assert.equal(freshTrigger().props['data-active'], 'true', 'the icon becomes active after choosing a source')
+assert.equal(freshTrigger().props['aria-expanded'], false, 'choosing a source closes the popover')
+assert.equal(findNode(fresh.tree, node => node.props?.role === 'dialog'), null)
+assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /все источники · 823/)
+fresh.unmount()
+
 // A previously cached choice for the same session is still restored when the
 // Host has no explicit record for it (for example after the state file reset).
 storage.set('dsh-obsidian-kb:selection:session-cached-all', 'all')
-const cachedTree = await mountSourcePicker('session-cached-all')
-assert.equal(findNode(cachedTree, node => node.type === 'select').props.value, 'all')
+fetchCalls.length = 0
+const cached = await mountSourcePicker('session-cached-all')
+const cachedTrigger = findNode(cached.tree, node => node.props?.className === 'dsh-okb-trigger')
+assert.equal(cachedTrigger.props['data-active'], 'true', 'the cached choice is restored into the icon state')
+await cached.act(() => cachedTrigger.props.onClick())
+assert.equal(findNode(cached.tree, node => node.type === 'input' && node.props.value === 'all').props.checked, true)
 assert.equal(hostSelections.get('session-cached-all'), 'all')
+assert.deepEqual(fetchCalls.map(call => call.url), [
+  '/api/dsh-obsidian-kb/state',
+  '/api/dsh-obsidian-kb/select',
+])
+cached.unmount()
 
 // One session enabling all sources must not change another new session's default.
 hostSelections.set('session-enabled', 'all')
 storage.set('dsh-obsidian-kb:selection:session-enabled', 'all')
-const separateTree = await mountSourcePicker('session-separate-off')
-assert.equal(findNode(separateTree, node => node.type === 'select').props.value, 'off')
+fetchCalls.length = 0
+const separate = await mountSourcePicker('session-separate-off')
+const separateTrigger = findNode(separate.tree, node => node.props?.className === 'dsh-okb-trigger')
+assert.equal(separateTrigger.props['data-active'], 'false', 'another new session still defaults to off')
+await separate.act(() => separateTrigger.props.onClick())
+assert.equal(findNode(separate.tree, node => node.type === 'input' && node.props.value === 'off').props.checked, true)
+separate.unmount()
 
 console.log('ok — obsidian-kb client selftest passed')

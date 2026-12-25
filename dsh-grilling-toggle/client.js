@@ -1,10 +1,11 @@
 /**
  * Grilling mode — browser half.
  *
- * Registers one compact switch in the composer tool row, directly after the
- * Russian-English bridge switch. The switch reads and writes the Host-owned
- * per-Session boolean; the Host decides whether the system-prompt instruction
- * is present. This half never folds Session events or changes the prompt.
+ * Registers one compact icon button in the composer tool row, directly
+ * after the Russian-English bridge icon. The button reads and writes the
+ * Host-owned per-Session boolean; the Host decides whether the system-prompt
+ * instruction is present. This half never folds Session events or changes the
+ * prompt.
  *
  * @module @local/dsh-grilling-toggle/client
  */
@@ -26,6 +27,11 @@ window.__ModuleLoader__.load({
       toggleSaving: 'Updating grilling mode…',
       toggleError: 'Could not read or save grilling mode. Click to retry.',
       toggleRetryShort: 'Error · Retry',
+      toggleTipOn: 'grilling · on. Click to turn off.',
+      toggleTipOff: 'grilling · off. Click to turn on.',
+      toggleTipLoading: 'grilling · checking…',
+      toggleTipSaving: 'grilling · saving…',
+      toggleTipError: 'grilling · error. Click to retry.',
     }
 
     const ru = {
@@ -37,6 +43,11 @@ window.__ModuleLoader__.load({
       toggleSaving: 'Обновляю режим grilling…',
       toggleError: 'Не удалось прочитать или сохранить режим grilling. Нажмите, чтобы повторить.',
       toggleRetryShort: 'Ошибка · Повторить',
+      toggleTipOn: 'grilling · включён. Нажмите, чтобы выключить.',
+      toggleTipOff: 'grilling · выключен. Нажмите, чтобы включить.',
+      toggleTipLoading: 'grilling · проверяю…',
+      toggleTipSaving: 'grilling · сохраняю…',
+      toggleTipError: 'grilling · ошибка. Нажмите, чтобы повторить.',
     }
 
     const S = {
@@ -53,102 +64,115 @@ window.__ModuleLoader__.load({
       },
     }
 
-    // Keep in sync with dsh-ru-en-bridge/client.js: both plugins render the
-    // same DSH-style composer chip. The host owns these theme tokens in light
-    // and dark themes; the switch is local because client plugins are standalone.
-    const TOGGLE_CHIP_CSS = `
-      .dsh-plugin-toggle-chip {
-        appearance: none;
+    // Same compact icon button and tooltip language as dsh-voice-dialog:
+    // a 28px hit target, an 18px thin outline glyph and host theme tokens.
+    // The styles stay local because client plugins are standalone.
+    const ICON_CSS = `
+      .dsh-grilling-icon-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+      .dsh-grilling-icon {
+        position: relative;
         box-sizing: border-box;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex: none;
-        gap: 8px;
+        width: 28px;
         height: 28px;
-        padding: 0 10px;
-        border: 0;
+        padding: 0;
+        border: none;
         border-radius: var(--dsw-radius-sm);
         background: transparent;
-        color: var(--dsw-alias-label-secondary);
-        font-family: var(--dsw-font-family, inherit);
-        font-size: 13px;
-        line-height: 20px;
-        font-weight: 500;
-        white-space: nowrap;
+        color: var(--dsw-alias-label-primary);
+        font: inherit;
         cursor: pointer;
         transition: background-color 120ms ease, color 120ms ease;
       }
-      .dsh-plugin-toggle-chip[data-active='true'] {
-        background: var(--dsw-alias-state-business-tertiary);
+      .dsh-grilling-icon svg {
+        display: block;
+        flex: none;
+        width: 18px;
+        height: 18px;
+      }
+      @media (hover: hover) {
+        .dsh-grilling-icon:hover:not(:disabled):not([aria-disabled='true']) {
+          background: var(--dsw-alias-interactive-bg-hover);
+        }
+      }
+      .dsh-grilling-icon:active:not(:disabled):not([aria-disabled='true']) {
+        background: var(--dsw-alias-interactive-bg-active);
+      }
+      .dsh-grilling-icon:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+        outline-offset: 2px;
+      }
+      .dsh-grilling-icon[data-active='true'] {
         color: var(--dsw-alias-state-business-primary);
       }
-      .dsh-plugin-toggle-chip[data-error='true'] {
+      .dsh-grilling-icon[data-error='true'] {
         color: var(--dsw-alias-state-error-primary);
       }
-      .dsh-plugin-toggle-chip[data-busy='true'] {
+      .dsh-grilling-icon[data-busy='true'] {
         opacity: 0.6;
         cursor: default;
       }
-      .dsh-plugin-toggle-chip__track {
-        position: relative;
-        display: block;
-        flex: none;
-        width: 28px;
-        height: 16px;
-        border-radius: 999px;
-        background: var(--dsw-alias-border-l3);
-        transition: background-color 120ms ease;
-      }
-      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__track {
-        background: var(--dsw-alias-state-business-primary);
-      }
-      .dsh-plugin-toggle-chip[data-error='true'] .dsh-plugin-toggle-chip__track {
-        background: var(--dsw-alias-state-error-primary);
-      }
-      .dsh-plugin-toggle-chip__thumb {
+      .dsh-grilling-icon::after {
+        content: '';
+        display: none;
         position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 12px;
-        height: 12px;
+        top: 5px;
+        right: 5px;
+        box-sizing: border-box;
+        width: 6px;
+        height: 6px;
         border-radius: 50%;
-        background: var(--dsw-alias-switch-thumb);
-        transition: transform 120ms ease, background-color 120ms ease;
+        background: currentColor;
       }
-      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__thumb {
-        transform: translateX(12px);
-        background: var(--dsw-alias-label-primary-foreground);
+      .dsh-grilling-icon[data-active='true']::after {
+        display: block;
       }
-      .dsh-plugin-toggle-chip[data-error='true'][data-active='true'] {
-        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+      .dsh-grilling-icon[data-busy='true']::after {
+        display: block;
+        border: 1.5px solid currentColor;
+        background: transparent;
       }
-      @media (hover: hover) {
-        .dsh-plugin-toggle-chip[data-active='false']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: var(--dsw-alias-interactive-bg-hover);
-        }
-        .dsh-plugin-toggle-chip[data-active='true']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: color-mix(
-            in srgb,
-            var(--dsw-alias-state-business-tertiary),
-            var(--dsw-alias-state-business-primary) 6%
-          );
-        }
-        .dsh-plugin-toggle-chip[data-error='true']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-        }
+      .dsh-grilling-tooltip {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 8px);
+        z-index: 100;
+        box-sizing: border-box;
+        width: max-content;
+        max-width: min(240px, calc(100vw - 24px));
+        padding: 4px 8px;
+        border-radius: var(--dsw-radius-sm);
+        background: var(--dsw-alias-tooltip-bg);
+        color: var(--dsw-alias-tooltip-label);
+        font-family: var(--dsw-font-family, inherit);
+        font-size: 12px;
+        line-height: 18px;
+        font-weight: 400;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: break-word;
+        pointer-events: none;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(4px);
+        transition: opacity 120ms ease, transform 120ms ease;
       }
-      .dsh-plugin-toggle-chip:focus-visible {
-        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-        outline-offset: 2px;
-      }
-      .dsh-plugin-toggle-chip:disabled {
-        cursor: default;
+      .dsh-grilling-icon-wrap:hover .dsh-grilling-tooltip,
+      .dsh-grilling-icon:focus-visible + .dsh-grilling-tooltip {
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
       }
       @media (prefers-reduced-motion: reduce) {
-        .dsh-plugin-toggle-chip,
-        .dsh-plugin-toggle-chip__track,
-        .dsh-plugin-toggle-chip__thumb {
+        .dsh-grilling-icon,
+        .dsh-grilling-tooltip {
           transition: none;
         }
       }
@@ -314,8 +338,41 @@ window.__ModuleLoader__.load({
       return sessionState(sessionId)
     }
 
+    /** Speech bubble with a question mark, drawn like the voice-dialog glyph. */
+    function GrillingGlyph() {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 18,
+        height: 18,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.15,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+      h('path', {
+        vectorEffect: 'non-scaling-stroke',
+        d: 'M4.6 10.5v2.15c0 .45.54.68.87.37L8.1 10.5',
+      }),
+      h('rect', {
+        x: 1.75,
+        y: 2.25,
+        width: 12.5,
+        height: 8.25,
+        rx: 1.9,
+        vectorEffect: 'non-scaling-stroke',
+      }),
+      h('path', {
+        vectorEffect: 'non-scaling-stroke',
+        d: 'M6.5 5.25a1.55 1.55 0 1 1 2.33 1.34c-.54.33-.86.78-.86 1.34',
+      }),
+      h('circle', { cx: 7.97, cy: 9.05, r: 0.55, fill: 'currentColor', stroke: 'none' }))
+    }
+
     /**
-     * The compact switch shown in the composer tool row of every Session.
+     * The compact grilling toggle in the composer tool row.
      * It is off by default for a new Session and persists per Session.
      */
     function ClarificationToggle(props) {
@@ -327,22 +384,30 @@ window.__ModuleLoader__.load({
       const enabled = confirmed && state.enabled === true
       const busy = state.status === 'idle' || state.status === 'loading' || state.status === 'saving'
       const failed = state.status === 'error'
-      const title = failed
+      const tooltip = failed
+        ? t('toggleTipError')
+        : state.status === 'idle' || state.status === 'loading'
+          ? t('toggleTipLoading')
+          : state.status === 'saving'
+            ? t('toggleTipSaving')
+            : enabled ? t('toggleTipOn') : t('toggleTipOff')
+      const liveText = failed
         ? t('toggleError')
         : state.status === 'idle' || state.status === 'loading'
           ? t('toggleLoading')
           : state.status === 'saving'
             ? t('toggleSaving')
             : enabled ? t('toggleOn') : t('toggleOff')
-      const label = failed ? t('toggleRetryShort') : t('toggleShort')
+      const tipId = `dsh-grilling-tip-${sessionId.replace(/[^A-Za-z0-9_-]/g, '')}`
       const button = h('button', {
         type: 'button',
         role: confirmed ? 'switch' : 'button',
         'aria-checked': confirmed ? enabled : undefined,
         'aria-label': failed ? t('toggleError') : t('toggleAria'),
+        'aria-describedby': tipId,
         'aria-busy': busy ? true : undefined,
         'aria-disabled': !confirmed && !failed ? true : undefined,
-        title,
+        onMouseDown: (event) => event.preventDefault(),
         onClick: () => {
           if (busy) return
           if (failed) retrySession(sessionId)
@@ -353,20 +418,20 @@ window.__ModuleLoader__.load({
         'data-active': enabled ? 'true' : 'false',
         'data-busy': busy ? 'true' : 'false',
         'data-error': failed ? 'true' : 'false',
-        className: 'dsh-plugin-toggle-chip',
+        className: 'dsh-grilling-icon',
       },
-      h('span', { 'aria-hidden': 'true', className: 'dsh-plugin-toggle-chip__track' },
-        h('span', { className: 'dsh-plugin-toggle-chip__thumb' })),
-      h('span', null, label))
-      return h('span', { style: { display: 'inline-flex', alignItems: 'center' } },
-        h('style', null, TOGGLE_CHIP_CSS),
-        button,
-        h('span', { role: 'status', 'aria-live': 'polite', style: S.liveStatus }, title))
+      h(GrillingGlyph))
+      return h(React.Fragment, null,
+        h('style', null, ICON_CSS),
+        h('span', { className: 'dsh-grilling-icon-wrap' },
+          button,
+          h('span', { id: tipId, role: 'tooltip', className: 'dsh-grilling-tooltip' }, tooltip),
+          h('span', { role: 'status', 'aria-live': 'polite', style: S.liveStatus }, liveText)))
     }
 
     /**
-     * Register the localized dictionaries and the per-Session composer switch.
-     * The switch sits immediately after the RU⇄EN bridge entry (order 30).
+     * Register the localized dictionaries and the per-Session grilling icon.
+     * The icon sits immediately after the RU⇄EN bridge entry (order 30).
      */
     function apply(ctx) {
       const addDictionary = (locale, dictionary) => ctx.effect(() => {

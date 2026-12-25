@@ -3,9 +3,9 @@
  *
  * Three visible pieces, all inside slots the host already allocates:
  *
- * 1. `conversation.composer.dock` — a knowledge-base source picker under the
- *    message box. The chosen source is stored per Session; "Do not use" turns
- *    the knowledge base off for that Session.
+ * 1. `conversation.input.left` — a book icon with a knowledge-base source
+ *    popover in the composer tool row. The chosen source is stored per
+ *    Session; "Do not use" turns the knowledge base off for that Session.
  * 2. `tool.call.toolview` — dedicated result cards for `kb_search` and
  *    `kb_read` that say whether material came from the base and from which
  *    note. They read the compact `meta.kb` written by the Host tool.
@@ -38,6 +38,14 @@ window.__ModuleLoader__.load({
       noSources: 'No Markdown notes found',
       activeHint: 'used for answers',
       offHint: 'answers do not use the knowledge base',
+      tooltipAll: 'Knowledge base: all sources · {count}. Click to change.',
+      tooltipSource: 'Knowledge base: {label} · {count}. Click to change.',
+      tooltipOff: 'Knowledge base: off. Click to choose a source.',
+      tooltipLoading: 'Knowledge base · loading…',
+      tooltipError: 'Knowledge base · error: {message}',
+      tooltipUnavailable: 'Knowledge base · {message}',
+      tooltipMissing: 'Knowledge base · source unavailable: {id}',
+      tooltipSaving: 'Knowledge base · saving…',
       preparingSearch: 'Preparing knowledge base search…',
       searchingIn: 'Searching the knowledge base: {query}',
       readingNote: 'Reading a knowledge base note…',
@@ -55,7 +63,7 @@ window.__ModuleLoader__.load({
       queryLabel: 'Query: {query}',
       hitsCount: 'Top matches: {count}',
       emptyHint: 'No notes in the selected sources matched this query. Matching is by words, not meaning: try synonyms or a shorter query. Only after that conclude the knowledge base has no material.',
-      disabledHint: 'Turn the knowledge base on in the picker under the input box.',
+      disabledHint: 'Turn the knowledge base on in the source picker in the composer tool row.',
       invalidQueryHint: 'The query contains only common words or no meaningful terms. Add a keyword that describes the topic.',
       readWindow: 'Lines {from}–{to} of {total}',
       notSelectedDetail: 'The picker selects another source; search again inside it.',
@@ -87,6 +95,14 @@ window.__ModuleLoader__.load({
       noSources: 'Заметки Markdown не найдены',
       activeHint: 'участвует в ответах',
       offHint: 'ответы без базы знаний',
+      tooltipAll: 'База знаний: все источники · {count}. Нажмите, чтобы изменить.',
+      tooltipSource: 'База знаний: {label} · {count}. Нажмите, чтобы изменить.',
+      tooltipOff: 'База знаний выключена. Нажмите, чтобы выбрать источник.',
+      tooltipLoading: 'База знаний · загружаю…',
+      tooltipError: 'База знаний · ошибка: {message}',
+      tooltipUnavailable: 'База знаний · {message}',
+      tooltipMissing: 'База знаний · источник недоступен: {id}',
+      tooltipSaving: 'База знаний · сохраняю…',
       preparingSearch: 'Подготовка поиска по базе знаний…',
       searchingIn: 'Поиск в базе знаний: {query}',
       readingNote: 'Чтение заметки из базы знаний…',
@@ -104,7 +120,7 @@ window.__ModuleLoader__.load({
       queryLabel: 'Запрос: {query}',
       hitsCount: 'Лучших совпадений: {count}',
       emptyHint: 'В выбранных источниках нет заметок, совпадающих с запросом. Поиск идёт по словам, а не по смыслу: попробуйте синонимы или более короткий запрос. Только после этого делайте вывод, что материала в базе нет.',
-      disabledHint: 'Включите базу знаний в переключателе под полем ввода.',
+      disabledHint: 'Включите базу знаний в выборе источника в нижней строке композера.',
       invalidQueryHint: 'В запросе только служебные слова или нет содержательных слов. Добавьте ключевое слово, описывающее тему.',
       readWindow: 'Строки {from}–{to} из {total}',
       notSelectedDetail: 'В переключателе выбран другой источник — выполните поиск внутри него.',
@@ -136,6 +152,14 @@ window.__ModuleLoader__.load({
       noSources: '未找到 Markdown 笔记',
       activeHint: '用于回答',
       offHint: '回答不使用知识库',
+      tooltipAll: '知识库：所有来源 · {count}。点击更改。',
+      tooltipSource: '知识库：{label} · {count}。点击更改。',
+      tooltipOff: '知识库已关闭。点击选择来源。',
+      tooltipLoading: '知识库 · 正在加载…',
+      tooltipError: '知识库 · 错误：{message}',
+      tooltipUnavailable: '知识库 · {message}',
+      tooltipMissing: '知识库 · 来源不可用：{id}',
+      tooltipSaving: '知识库 · 正在保存…',
       preparingSearch: '正在准备知识库搜索…',
       searchingIn: '在知识库中搜索：{query}',
       readingNote: '正在读取知识库笔记…',
@@ -153,7 +177,7 @@ window.__ModuleLoader__.load({
       queryLabel: '查询：{query}',
       hitsCount: '最佳匹配：{count}',
       emptyHint: '所选来源中没有与此查询匹配的笔记。搜索按词匹配而非语义：请尝试同义词或更短的查询，仍无结果时再判断知识库中没有相关材料。',
-      disabledHint: '请在输入框下方的选择器中启用知识库。',
+      disabledHint: '请在输入框下方工具栏的来源选择器中启用知识库。',
       invalidQueryHint: '查询只包含常见词或没有有意义的词，请加上描述主题的关键词。',
       readWindow: '第 {from}–{to} 行，共 {total} 行',
       notSelectedDetail: '选择器选中了其他来源，请在其中重新搜索。',
@@ -173,19 +197,40 @@ window.__ModuleLoader__.load({
     }
 
     const STYLES = `
-.dsh-okb-dock{display:flex;align-items:center;gap:7px;flex-wrap:wrap;box-sizing:border-box;max-width:100%;padding:4px 2px 0;font-size:12px;line-height:1.4;color:var(--dsw-alias-label-secondary);min-width:0}
-.dsh-okb-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex:none}
-.dsh-okb-dock[data-active="true"] .dsh-okb-dot{background:var(--dsw-alias-state-success-primary)}
-.dsh-okb-dock[data-active="false"] .dsh-okb-dot{background:var(--dsw-alias-state-idle-primary)}
-.dsh-okb-label{display:inline-flex;align-items:center;gap:5px;font-weight:500;color:var(--dsw-alias-label-secondary);white-space:nowrap}
-.dsh-okb-label svg{color:var(--dsw-alias-brand-primary)}
-.dsh-okb-select{font:inherit;font-size:12px;line-height:1.4;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:2px 6px;max-width:min(100%,360px);cursor:pointer;min-width:0}
-.dsh-okb-select:hover{border-color:var(--dsw-alias-border-l2)}
-.dsh-okb-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-.dsh-okb-select:disabled{opacity:.6;cursor:default}
-.dsh-okb-hint{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.dsh-okb-retry{font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:6px;padding:2px 8px;cursor:pointer}
-.dsh-okb-retry:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsh-okb-hero{position:relative;display:inline-flex;align-items:center;flex:none}
+.dsh-okb-trigger{position:relative;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer;transition:background-color 120ms ease,color 120ms ease}
+.dsh-okb-trigger svg{display:block;flex:none;width:18px;height:18px}
+@media (hover:hover){.dsh-okb-trigger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.dsh-okb-trigger:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
+.dsh-okb-trigger:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:2px}
+.dsh-okb-trigger[data-active="true"]{color:var(--dsw-alias-state-business-primary)}
+.dsh-okb-trigger[data-missing="true"]{color:var(--dsw-alias-state-warn-primary)}
+.dsh-okb-trigger[data-error="true"]{color:var(--dsw-alias-state-error-primary)}
+.dsh-okb-trigger[data-busy="true"]{opacity:.6;cursor:default}
+.dsh-okb-trigger::after{content:'';display:none;position:absolute;top:5px;right:5px;box-sizing:border-box;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary)}
+.dsh-okb-trigger[data-active="true"]::after{display:block}
+.dsh-okb-trigger[data-missing="true"]::after{display:block;background:var(--dsw-alias-state-warn-primary)}
+.dsh-okb-trigger[data-error="true"]::after{display:block;background:var(--dsw-alias-state-error-primary)}
+.dsh-okb-trigger[data-busy="true"]::after{display:block;border:1.5px solid currentColor;background:transparent}
+.dsh-okb-tip{position:absolute;left:0;bottom:calc(100% + 8px);z-index:100;box-sizing:border-box;width:max-content;max-width:min(260px,calc(100vw - 24px));padding:4px 8px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);font-family:var(--dsw-font-family,inherit);font-size:12px;line-height:18px;font-weight:400;text-align:left;white-space:normal;overflow-wrap:break-word;pointer-events:none;opacity:0;visibility:hidden;transform:translateY(4px);transition:opacity 120ms ease,transform 120ms ease}
+.dsh-okb-hero:hover .dsh-okb-tip,.dsh-okb-trigger:focus-visible + .dsh-okb-tip{opacity:1;visibility:visible;transform:translateY(0)}
+.dsh-okb-hero[data-open="true"] .dsh-okb-tip{opacity:0;visibility:hidden}
+.dsh-okb-popover{position:absolute;left:0;bottom:calc(100% + 8px);z-index:110;box-sizing:border-box;width:min(310px,calc(100vw - 24px));max-height:min(360px,60vh);overflow-y:auto;padding:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-overlay);color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-elevation-soft,none);font-family:var(--dsw-font-family,inherit);font-size:12px;line-height:18px}
+.dsh-okb-popover-title{padding:2px 6px 6px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dsh-okb-options{display:flex;flex-direction:column;gap:1px}
+.dsh-okb-option{display:flex;align-items:flex-start;gap:7px;box-sizing:border-box;padding:5px 6px;border-radius:var(--dsw-radius-sm);color:var(--dsw-alias-label-primary);cursor:pointer;overflow-wrap:anywhere}
+.dsh-okb-option:hover:not([data-disabled="true"]){background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-okb-option[data-selected="true"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}
+.dsh-okb-option[data-disabled="true"]{opacity:.65;cursor:default}
+.dsh-okb-option input{box-sizing:border-box;flex:none;width:14px;height:14px;margin:2px 0 0;accent-color:var(--dsw-alias-state-business-primary);cursor:inherit}
+.dsh-okb-option span{min-width:0}
+.dsh-okb-panel-hint{padding:6px 6px 2px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:5px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.dsh-okb-panel-status{padding:4px 6px 7px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dsh-okb-panel-status[role="alert"]{color:var(--dsw-alias-state-error-primary)}
+.dsh-okb-panel-action{margin:0 6px 2px;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);padding:3px 9px;cursor:pointer}
+.dsh-okb-panel-action:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-okb-panel-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){.dsh-okb-trigger,.dsh-okb-tip{transition:none}}
 .dsh-okb-card{display:flex;flex-direction:column;gap:7px;box-sizing:border-box;min-width:0;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-left-width:3px;border-radius:9px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.45}
 .dsh-okb-card[data-tone="good"]{border-left-color:var(--dsw-alias-state-success-primary)}
 .dsh-okb-card[data-tone="warn"]{border-left-color:var(--dsw-alias-state-warn-primary)}
@@ -287,13 +332,14 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------------------------------------------------------------- */
-    /* Source picker under the composer                                        */
+    /* Source picker in the composer tool row                                 */
     /* ---------------------------------------------------------------------- */
 
     /**
-     * Knowledge-base source selector. The Host owns the effective selection;
-     * this component reads it on mount, offers the available sources, and
-     * pushes a change to the Host before showing it as confirmed.
+     * Knowledge-base source selector in the composer tool row. The Host owns
+     * the effective selection; this component reads it on mount, offers the
+     * available sources in a popover and pushes a change to the Host before
+     * showing it as confirmed.
      * @param {any} props - slot props carrying sessionId and t.
      * @returns {any}
      */
@@ -303,6 +349,10 @@ window.__ModuleLoader__.load({
       const [reloadTick, setReloadTick] = useState(0)
       const [view, setView] = useState({ phase: 'loading', data: null, error: '' })
       const [pending, setPending] = useState(false)
+      const [open, setOpen] = useState(false)
+      const [placement, setPlacement] = useState({ side: 'top', maxHeight: 360 })
+      const rootRef = React.useRef(null)
+      const triggerRef = React.useRef(null)
 
       useEffect(() => {
         let cancelled = false
@@ -338,6 +388,50 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId, cacheKey, reloadTick])
 
+      useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined
+        const updatePlacement = () => {
+          const rect = triggerRef.current !== null && typeof triggerRef.current.getBoundingClientRect === 'function'
+            ? triggerRef.current.getBoundingClientRect()
+            : null
+          if (rect === null || typeof window === 'undefined') return
+          const gap = 12
+          const above = Math.max(0, rect.top - gap)
+          const below = Math.max(0, window.innerHeight - rect.bottom - gap)
+          const side = above >= below ? 'top' : 'bottom'
+          const maxHeight = Math.max(120, Math.min(360, side === 'top' ? above : below))
+          setPlacement(previous => previous.side === side && previous.maxHeight === maxHeight
+            ? previous
+            : { side, maxHeight })
+        }
+        updatePlacement()
+        const onPointerDown = (event) => {
+          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setOpen(false)
+        }
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setOpen(false)
+          if (triggerRef.current !== null && typeof triggerRef.current.focus === 'function') {
+            triggerRef.current.focus()
+          }
+        }
+        const onViewportChange = () => updatePlacement()
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown)
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', onViewportChange)
+          window.addEventListener('scroll', onViewportChange, true)
+        }
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown)
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', onViewportChange)
+            window.removeEventListener('scroll', onViewportChange, true)
+          }
+        }
+      }, [open])
+
       const changeSource = useCallback(async (next) => {
         setPending(true)
         writeCache(cacheKey, next)
@@ -346,6 +440,7 @@ window.__ModuleLoader__.load({
           const data = await postJson('/select', { sessionId, selection: next })
           writeCache(cacheKey, data.selection)
           setView({ phase: 'ready', data, error: '' })
+          if (data.available) setOpen(false)
         } catch (error) {
           setView({ phase: 'error', data: null, error: error && error.message ? String(error.message) : '' })
         } finally {
@@ -353,56 +448,179 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId, cacheKey])
 
-      if (view.phase === 'loading') {
-        return h('div', { className: 'dsh-okb-dock', 'data-active': 'unknown', role: 'status' },
-          h('span', { className: 'dsh-okb-dot', 'aria-hidden': 'true' }),
-          h('span', { className: 'dsh-okb-label' }, h(BookGlyph), t('kbTitle')),
-          h('span', { className: 'dsh-okb-hint' }, t('loading')))
-      }
-      if (view.phase === 'error') {
-        return h('div', { className: 'dsh-okb-dock', 'data-active': 'false', role: 'status' },
-          h('span', { className: 'dsh-okb-dot', 'aria-hidden': 'true' }),
-          h('span', { className: 'dsh-okb-label' }, h(BookGlyph), t('kbTitle')),
-          h('span', { className: 'dsh-okb-hint' }, `${t('loadFailed')}: ${view.error}`),
-          h('button', { type: 'button', className: 'dsh-okb-retry', onClick: () => setReloadTick(value => value + 1) }, t('retry')))
-      }
-      const data = view.data
-      if (!data.available || !Array.isArray(data.sources) || data.sources.length === 0) {
-        const message = data.available ? t('noSources') : String(data.error || t('unknownError'))
-        return h('div', { className: 'dsh-okb-dock', 'data-active': 'false', role: 'status' },
-          h('span', { className: 'dsh-okb-dot', 'aria-hidden': 'true' }),
-          h('span', { className: 'dsh-okb-label' }, h(BookGlyph), t('kbTitle')),
-          h('span', { className: 'dsh-okb-hint' }, fmt(t, 'unavailable', { message })),
-          h('button', { type: 'button', className: 'dsh-okb-retry', onClick: () => setReloadTick(value => value + 1) }, t('retry')))
-      }
-      const missing = data.selection !== 'all' && data.selection !== 'off'
-        && !data.sources.some(source => source.id === data.selection)
-      const active = data.selection !== 'off' && !missing
       const safeId = `dsh-okb-source-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, '')}`
+      const tipId = `${safeId}-tip`
+      const popoverId = `${safeId}-popover`
       const hintId = `${safeId}-hint`
-      return h('div', { className: 'dsh-okb-dock', 'data-active': active ? 'true' : 'false' },
-        h('span', { className: 'dsh-okb-dot', 'aria-hidden': 'true' }),
-        h('label', { className: 'dsh-okb-label', htmlFor: safeId, title: t('sourceLabel') },
-          h(BookGlyph), t('kbTitle')),
-        h('select', {
-          id: safeId,
-          className: 'dsh-okb-select',
-          value: data.selection,
-          disabled: pending,
+      const radioName = `${safeId}-radio`
+      const loading = view.phase === 'loading'
+      const failed = view.phase === 'error'
+      let unavailable = false
+      let missing = false
+      let active = false
+      let tooltip = t('tooltipLoading')
+      let data = null
+      if (failed) {
+        tooltip = fmt(t, 'tooltipError', { message: view.error || t('unknownError') })
+      } else if (!loading) {
+        data = view.data
+        unavailable = !data.available || !Array.isArray(data.sources) || data.sources.length === 0
+        if (unavailable) {
+          const message = data.available ? t('noSources') : String(data.error || t('unknownError'))
+          tooltip = fmt(t, 'tooltipUnavailable', { message })
+        } else {
+          missing = data.selection !== 'all' && data.selection !== 'off'
+            && !data.sources.some(source => source.id === data.selection)
+          active = data.selection !== 'off' && !missing
+          if (missing) {
+            tooltip = fmt(t, 'tooltipMissing', { id: data.selection })
+          } else if (data.selection === 'off') {
+            tooltip = t('tooltipOff')
+          } else if (data.selection === 'all') {
+            tooltip = fmt(t, 'tooltipAll', { count: String(data.total ?? 0) })
+          } else {
+            const selected = data.sources.find(source => source.id === data.selection)
+            tooltip = fmt(t, 'tooltipSource', {
+              label: String(selected?.label ?? data.selection),
+              count: String(selected?.count ?? 0),
+            })
+          }
+        }
+      }
+      if (pending) tooltip = t('tooltipSaving')
+      const busy = loading || pending
+      const error = failed || unavailable
+
+      let panel = null
+      if (open) {
+        let body
+        if (loading) {
+          body = h('div', { className: 'dsh-okb-panel-status', role: 'status' }, t('loading'))
+        } else if (failed) {
+          body = h(React.Fragment, null,
+            h('div', { className: 'dsh-okb-panel-status', role: 'alert' },
+              `${t('loadFailed')}: ${view.error}`),
+            h('button', {
+              type: 'button',
+              className: 'dsh-okb-panel-action',
+              onClick: () => setReloadTick(value => value + 1),
+            }, t('retry')))
+        } else if (unavailable || data === null) {
+          const message = data && data.available
+            ? t('noSources')
+            : String(data?.error || t('unknownError'))
+          body = h(React.Fragment, null,
+            h('div', { className: 'dsh-okb-panel-status', role: 'alert' },
+              fmt(t, 'unavailable', { message })),
+            h('button', {
+              type: 'button',
+              className: 'dsh-okb-panel-action',
+              onClick: () => setReloadTick(value => value + 1),
+            }, t('retry')))
+        } else {
+          const options = [
+            {
+              key: 'all',
+              value: 'all',
+              label: fmt(t, 'allSources', { count: String(data.total ?? 0) }),
+              selected: data.selection === 'all',
+              disabled: false,
+            },
+            ...data.sources.map(source => ({
+              key: `source:${source.id}`,
+              value: source.id,
+              label: fmt(t, 'sourceOption', {
+                label: String(source.label),
+                count: String(source.count ?? 0),
+              }),
+              selected: data.selection === source.id,
+              disabled: false,
+            })),
+            ...(missing ? [{
+              key: 'missing',
+              value: '__missing__',
+              label: fmt(t, 'missingSourceOption', { id: data.selection }),
+              selected: true,
+              disabled: true,
+            }] : []),
+            {
+              key: 'off',
+              value: 'off',
+              label: t('offOption'),
+              selected: data.selection === 'off',
+              disabled: false,
+            },
+          ]
+          body = h(React.Fragment, null,
+            h('div', {
+              className: 'dsh-okb-options',
+              role: 'radiogroup',
+              'aria-label': t('sourceLabel'),
+              'aria-describedby': hintId,
+            }, ...options.map(option => h('label', {
+              key: option.key,
+              className: 'dsh-okb-option',
+              'data-selected': option.selected ? 'true' : 'false',
+              'data-disabled': option.disabled || pending ? 'true' : 'false',
+            },
+            h('input', {
+              type: 'radio',
+              name: radioName,
+              value: option.value,
+              checked: option.selected,
+              disabled: option.disabled || pending,
+              onChange: () => {
+                if (pending || option.disabled) return
+                void changeSource(option.value)
+              },
+            }),
+            h('span', null, option.label)))),
+            h('div', {
+              id: hintId,
+              className: 'dsh-okb-panel-hint',
+              'aria-live': 'polite',
+            }, pending
+              ? t('saving')
+              : missing ? t('missingSourceHint') : active ? t('activeHint') : t('offHint')))
+        }
+        panel = h('div', {
+          id: popoverId,
+          className: 'dsh-okb-popover',
+          role: 'dialog',
           'aria-label': t('sourceLabel'),
-          'aria-describedby': hintId,
-          title: t('sourceLabel'),
-          onChange: event => { void changeSource(event.target.value) },
+          style: {
+            bottom: placement.side === 'top' ? 'calc(100% + 8px)' : 'auto',
+            top: placement.side === 'bottom' ? 'calc(100% + 8px)' : 'auto',
+            maxHeight: `${placement.maxHeight}px`,
+          },
         },
-        h('option', { value: 'all' }, fmt(t, 'allSources', { count: String(data.total ?? 0) })),
-        ...data.sources.map(source => h('option', { key: source.id, value: source.id },
-          fmt(t, 'sourceOption', { label: String(source.label), count: String(source.count ?? 0) }))),
-        missing ? h('option', { value: data.selection, disabled: true },
-          fmt(t, 'missingSourceOption', { id: data.selection })) : null,
-        h('option', { value: 'off' }, t('offOption'))),
-        h('span', { id: hintId, className: 'dsh-okb-hint', 'aria-live': 'polite' },
-          missing ? t('missingSourceHint') : active ? t('activeHint') : t('offHint')),
-        pending ? h('span', { className: 'dsh-okb-hint', role: 'status' }, t('saving')) : null)
+        h('div', { className: 'dsh-okb-popover-title' }, t('kbTitle')),
+        body)
+      }
+
+      return h('span', {
+        ref: rootRef,
+        className: 'dsh-okb-hero',
+        'data-open': open ? 'true' : 'false',
+      },
+      h('button', {
+        ref: triggerRef,
+        type: 'button',
+        className: 'dsh-okb-trigger',
+        'aria-label': t('sourceLabel'),
+        'aria-haspopup': 'dialog',
+        'aria-expanded': open,
+        'aria-controls': open ? popoverId : undefined,
+        'aria-describedby': tipId,
+        'aria-busy': busy ? true : undefined,
+        'data-active': active ? 'true' : 'false',
+        'data-missing': missing ? 'true' : 'false',
+        'data-error': error ? 'true' : 'false',
+        'data-busy': busy ? 'true' : 'false',
+        onClick: () => setOpen(value => !value),
+      }, h(BookGlyph, { size: 18 })),
+      h('span', { id: tipId, role: 'tooltip', className: 'dsh-okb-tip' }, tooltip),
+      panel)
     }
 
     /* ---------------------------------------------------------------------- */
@@ -721,10 +939,10 @@ window.__ModuleLoader__.load({
           return () => style.remove()
         }, 'obsidian-kb: styles')
 
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock',
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
           id: 'obsidian-kb.source',
-          order: 20,
+          order: 32,
           locale: NS,
           label: () => t('sourceLabel'),
         }, SourcePicker))

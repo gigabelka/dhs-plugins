@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Connects an Obsidian vault as a selectable knowledge base: a source picker under the message box, kb_search and kb_read tools limited to the chosen source, labelled result cards, and a per-answer badge showing whether the knowledge base was used.",
+  "description": "Connects an Obsidian vault as a selectable knowledge base: a book icon with a source popover in the composer tool row, kb_search and kb_read tools limited to the chosen source, labelled result cards, and a per-answer badge showing whether the knowledge base was used.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

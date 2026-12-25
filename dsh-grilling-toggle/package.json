@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Adds a per-session grilling switch next to the Russian-English bridge. When enabled, the model asks one question at a time through DSH's native ask_user_question answer selector, waits for each answer, and confirms a shared understanding before acting.",
+  "description": "Adds a per-session grilling icon with a styled tooltip to the composer tool row, right of the Russian-English bridge icon. When enabled, the model asks one question at a time through DSH's native ask_user_question answer selector, waits for each answer, and confirms a shared understanding before acting.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

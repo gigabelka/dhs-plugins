@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Russian-English bridge: a dedicated sidebar page plus an optional per-session mode for ordinary DSH sessions. A separate translator model turns Russian prompts into English before the main model receives them and translates answers back into Russian for reading. Each session has an RU⇄EN switch, off by default.",
+  "description": "Russian-English bridge: a dedicated sidebar page plus an optional per-session mode for ordinary DSH sessions. A separate translator model turns Russian prompts into English before the main model receives them and translates answers back into Russian for reading. Each session has an RU⇄EN icon with a styled tooltip in the composer tool row, off by default.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

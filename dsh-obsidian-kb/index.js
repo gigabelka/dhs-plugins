@@ -6,7 +6,7 @@
  * - `kb_search` ranks Markdown notes of the user's Obsidian vault by relevance;
  * - `kb_read` returns a line window of one note found by `kb_search`.
  *
- * The user chooses the active source in the composer picker (client half).
+ * The user chooses the active source from the composer tool row (client half).
  * That choice is stored per Session in this process and is persisted to a
  * small JSON file. Tools always honour it: `all` searches every discovered
  * vault, a source id limits both tools to that vault, and `off` disables them.
@@ -497,7 +497,7 @@ function renderSearch(value) {
       + 'Если совпадений так и нет — не выдавай общие знания за содержимое базы.'
   }
   if (value.status === 'disabled') {
-    return 'База знаний отключена для этой сессии: она выключена в переключателе источника или источник ещё не выбран. '
+    return 'База знаний отключена для этой сессии: она выключена в выборе источника или источник ещё не выбран. '
       + 'Не используй содержимое базы знаний в этом ответе и не утверждай, что ответ из неё.'
   }
   if (value.status === 'invalid-query') {
@@ -523,7 +523,7 @@ function renderRead(value) {
     return lines.join('\n')
   }
   if (value.status === 'disabled') {
-    return 'База знаний отключена для этой сессии: она выключена в переключателе источника или источник ещё не выбран. '
+    return 'База знаний отключена для этой сессии: она выключена в выборе источника или источник ещё не выбран. '
       + 'Не используй содержимое базы знаний в этом ответе и не утверждай, что ответ из неё.'
   }
   if (value.status === 'not-selected') {
@@ -789,7 +789,7 @@ export function apply(ctx, rawConfig) {
     return { disabled: false, ids: new Set([source.id]), labels: [source.label], missing: false, missingId: '' }
   }
 
-  const missingScopeMessage = scope => `Выбранный источник «${scope.missingId}» больше не найден в папке базы знаний. Выберите другой источник в переключателе под полем ввода.`
+  const missingScopeMessage = scope => `Выбранный источник «${scope.missingId}» больше не найден в папке базы знаний. Выберите другой источник в выборе источника в нижней строке композера.`
 
   const runSearch = (rawArgs, sessionId) => {
     const args = rawArgs !== null && typeof rawArgs === 'object' ? rawArgs : {}
@@ -856,17 +856,17 @@ export function apply(ctx, rawConfig) {
 
   const guidance = [
     'У тебя есть доступ к личной базе знаний Obsidian через инструменты kb_search и kb_read.',
-    'Перед ответом на вопрос, который может быть освещён в базе, вызови kb_search. Поиск всегда идёт только по источнику, выбранному пользователем в переключателе под полем ввода; не обходи и не меняй этот выбор.',
+    'Перед ответом на вопрос, который может быть освещён в базе, вызови kb_search. Поиск всегда идёт только по источнику, выбранному пользователем в выборе источника в нижней строке композера; не обходи и не меняй этот выбор.',
     'Если kb_search вернул status "ok" с найденными заметками, открой нужную заметку через kb_read, прежде чем опираться на детали. В итоговом ответе для каждого факта из базы назови источник и заметку, например: «Из базы знаний (CSharp and .NET — «Массивы»): …».',
     'Никогда не выдавай догадку за информацию из базы знаний.',
     'Поиск лексический (по словам, а не по смыслу). Если kb_search вернул status "empty", сначала попробуй синонимы или более короткий запрос. Если совпадений так и нет, скажи, что по этому запросу в базе знаний ничего не нашлось, и только затем можешь ответить из общих знаний, явно пометив это как ответ не из базы.',
-    'Если status "disabled", база знаний отключена для этой сессии (выключена в переключателе или источник не выбран): не используй эти инструменты и не утверждай, что ответ опирается на базу.',
+    'Если status "disabled", база знаний отключена для этой сессии (выключена в выборе источника или источник не выбран): не используй эти инструменты и не утверждай, что ответ опирается на базу.',
     'Карточки и бейдж в интерфейсе показывают только факт поиска или чтения заметки. Ссылайся в тексте ответа лишь на те заметки, которые действительно использовал.',
   ].join('\n')
 
   const searchTool = {
     name: 'kb_search',
-    description: 'Search the notes of the user\'s Obsidian knowledge base. The active source (all sources, one source chosen by the user, or disabled) is set in the knowledge-base picker under the message box; the tool always honours that choice. Returns the best matching notes with source, title, path, a short snippet and its line number. Use kb_read to read a note that looks relevant.',
+    description: 'Search the notes of the user\'s Obsidian knowledge base. The active source (all sources, one source chosen by the user, or disabled) is set in the knowledge-base source picker in the composer tool row; the tool always honours that choice. Returns the best matching notes with source, title, path, a short snippet and its line number. Use kb_read to read a note that looks relevant.',
     parameters: {
       type: 'object',
       properties: {

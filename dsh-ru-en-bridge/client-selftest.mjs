@@ -28,6 +28,7 @@ const hookStore = []
 let cursor = 0
 
 const React = {
+  Fragment: Symbol('Fragment'),
   createElement(type, props, ...children) {
     return { type, props: { ...(props || {}), children: children.length > 1 ? children : children[0] } }
   },
@@ -141,8 +142,9 @@ assert.equal(sidebar.options.label(), 'Russian-English bridge')
 const sessionToggle = slots.find((entry) => entry.options.name === 'conversation.input.left')
 const originalDecoration = slots.find((entry) => entry.options.name === 'conversation.chat.user.before')
 const answerTail = slots.find((entry) => entry.options.name === 'conversation.chat.turnTail')
-assert.ok(sessionToggle !== undefined, 'the plugin registers the per-session composer switch')
+assert.ok(sessionToggle !== undefined, 'the plugin registers the per-session icon in the composer tool row')
 assert.equal(sessionToggle.options.id, 'ru-en-bridge')
+assert.equal(sessionToggle.options.order, 30)
 assert.equal(sessionToggle.options.locale, 'ruEnBridge')
 assert.ok(originalDecoration !== undefined, 'the plugin registers the original-prompt decoration')
 assert.equal(typeof originalDecoration.options.select, 'function')
@@ -180,16 +182,23 @@ globalThis.fetch = async (url, init) => {
 let sessionTree = render(sessionToggle.component, { sessionId: 'session-1', t })
 let sessionSwitch = find(sessionTree, (node) => node.props?.role === 'switch')
 assert.ok(sessionSwitch !== undefined, 'the session switch renders with role=switch')
-assert.equal(sessionSwitch.props.className, 'dsh-plugin-toggle-chip', 'the composer switch uses the shared DSH chip class')
+assert.equal(sessionSwitch.props.className, 'dsh-ru-en-icon', 'the toggle uses the compact icon-button class')
 assert.equal(sessionSwitch.props['aria-checked'], false, 'the session bridge is off by default')
 assert.equal(sessionSwitch.props['data-active'], 'false', 'the off switch exposes its resting visual state')
 assert.equal(sessionSwitch.props['aria-label'], 'Enable or disable the Russian-English bridge for this session')
-assert.ok(find(sessionTree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__track') !== undefined)
-assert.ok(find(sessionTree, (node) => node.props?.className === 'dsh-plugin-toggle-chip__thumb') !== undefined)
+assert.equal(sessionSwitch.props.title, undefined, 'the hint is a styled tooltip, not a native title')
+assert.ok(find(sessionSwitch, (node) => typeof node.type === 'function' && node.type.name === 'BridgeGlyph') !== undefined,
+  'the toggle renders its outline glyph component')
+let sessionTooltip = find(sessionTree, (node) => node.props?.role === 'tooltip')
+assert.ok(sessionTooltip !== undefined, 'the toggle renders its tooltip next to the button')
+assert.equal(sessionSwitch.props['aria-describedby'], sessionTooltip.props.id)
+assert.equal(sessionTooltip.props.children, 'RU⇄EN · off. Click to turn on.')
 const sessionToggleStyle = find(sessionTree, (node) => node.type === 'style')
-assert.match(sessionToggleStyle.props.children, /--dsw-alias-state-business-tertiary/)
-assert.match(sessionToggleStyle.props.children, /--dsw-alias-switch-thumb/)
+assert.match(sessionToggleStyle.props.children, /--dsw-alias-tooltip-bg/)
+assert.match(sessionToggleStyle.props.children, /--dsw-alias-interactive-bg-hover/)
+assert.match(sessionToggleStyle.props.children, /--dsw-alias-state-business-primary/)
 assert.match(sessionToggleStyle.props.children, /--dsw-radius-sm/)
+assert.match(sessionToggleStyle.props.children, /\.dsh-ru-en-icon-wrap:hover \.dsh-ru-en-tooltip/)
 sessionSwitch.props.onClick()
 sessionTree = render(sessionToggle.component, { sessionId: 'session-1', t })
 sessionSwitch = find(sessionTree, (node) => node.props?.role === 'switch')
@@ -206,6 +215,8 @@ assert.equal(
   'the Host response keeps the switch on',
 )
 assert.equal(find(sessionTree, (node) => node.props?.role === 'switch').props['data-busy'], 'false')
+sessionTooltip = find(sessionTree, (node) => node.props?.role === 'tooltip')
+assert.equal(sessionTooltip.props.children, 'RU⇄EN · on. Click to turn off.')
 delete globalThis.fetch
 
 // The turn-tail owner passes a TurnLocation object, not a number. A historical

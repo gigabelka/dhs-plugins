@@ -85,6 +85,11 @@ window.__ModuleLoader__.load({
       sessionToggleLoading: 'Checking the session bridge state…',
       sessionToggleSaving: 'Updating the session bridge state…',
       sessionToggleError: 'Could not switch the session bridge.',
+      sessionTipOn: 'RU⇄EN · on. Click to turn off.',
+      sessionTipOff: 'RU⇄EN · off. Click to turn on.',
+      sessionTipLoading: 'RU⇄EN · checking…',
+      sessionTipSaving: 'RU⇄EN · saving…',
+      sessionTipError: 'RU⇄EN · error. Click to retry.',
       originalPromptLabel: 'Original prompt (RU)',
       answerTranslationLabel: 'Russian translation',
       answerTranslationPending: 'Translating the answer into Russian…',
@@ -156,6 +161,11 @@ window.__ModuleLoader__.load({
       sessionToggleLoading: 'Проверяю состояние переводчика для сессии…',
       sessionToggleSaving: 'Обновляю состояние переводчика для сессии…',
       sessionToggleError: 'Не удалось переключить переводчик для сессии.',
+      sessionTipOn: 'RU⇄EN · включён. Нажмите, чтобы выключить.',
+      sessionTipOff: 'RU⇄EN · выключен. Нажмите, чтобы включить.',
+      sessionTipLoading: 'RU⇄EN · проверяю…',
+      sessionTipSaving: 'RU⇄EN · сохраняю…',
+      sessionTipError: 'RU⇄EN · ошибка. Нажмите, чтобы повторить.',
       originalPromptLabel: 'Оригинал запроса (RU)',
       answerTranslationLabel: 'Перевод на русский',
       answerTranslationPending: 'Перевожу ответ на русский…',
@@ -725,102 +735,115 @@ window.__ModuleLoader__.load({
       }
     `
 
-    // Keep in sync with dsh-grilling-toggle/client.js: both plugins render the
-    // same DSH-style composer chip. The host owns these theme tokens in light
-    // and dark themes; the switch is local because client plugins are standalone.
-    const TOGGLE_CHIP_CSS = `
-      .dsh-plugin-toggle-chip {
-        appearance: none;
+    // Same compact icon button and tooltip language as dsh-voice-dialog:
+    // a 28px hit target, an 18px thin outline glyph and host theme tokens.
+    // The styles stay local because client plugins are standalone.
+    const ICON_CSS = `
+      .dsh-ru-en-icon-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+      .dsh-ru-en-icon {
+        position: relative;
         box-sizing: border-box;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex: none;
-        gap: 8px;
+        width: 28px;
         height: 28px;
-        padding: 0 10px;
-        border: 0;
+        padding: 0;
+        border: none;
         border-radius: var(--dsw-radius-sm);
         background: transparent;
-        color: var(--dsw-alias-label-secondary);
-        font-family: var(--dsw-font-family, inherit);
-        font-size: 13px;
-        line-height: 20px;
-        font-weight: 500;
-        white-space: nowrap;
+        color: var(--dsw-alias-label-primary);
+        font: inherit;
         cursor: pointer;
         transition: background-color 120ms ease, color 120ms ease;
       }
-      .dsh-plugin-toggle-chip[data-active='true'] {
-        background: var(--dsw-alias-state-business-tertiary);
+      .dsh-ru-en-icon svg {
+        display: block;
+        flex: none;
+        width: 18px;
+        height: 18px;
+      }
+      @media (hover: hover) {
+        .dsh-ru-en-icon:hover:not(:disabled) {
+          background: var(--dsw-alias-interactive-bg-hover);
+        }
+      }
+      .dsh-ru-en-icon:active:not(:disabled) {
+        background: var(--dsw-alias-interactive-bg-active);
+      }
+      .dsh-ru-en-icon:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));
+        outline-offset: 2px;
+      }
+      .dsh-ru-en-icon[data-active='true'] {
         color: var(--dsw-alias-state-business-primary);
       }
-      .dsh-plugin-toggle-chip[data-error='true'] {
+      .dsh-ru-en-icon[data-error='true'] {
         color: var(--dsw-alias-state-error-primary);
       }
-      .dsh-plugin-toggle-chip[data-busy='true'] {
+      .dsh-ru-en-icon[data-busy='true'] {
         opacity: 0.6;
         cursor: default;
       }
-      .dsh-plugin-toggle-chip__track {
-        position: relative;
-        display: block;
-        flex: none;
-        width: 28px;
-        height: 16px;
-        border-radius: 999px;
-        background: var(--dsw-alias-border-l3);
-        transition: background-color 120ms ease;
-      }
-      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__track {
-        background: var(--dsw-alias-state-business-primary);
-      }
-      .dsh-plugin-toggle-chip[data-error='true'] .dsh-plugin-toggle-chip__track {
-        background: var(--dsw-alias-state-error-primary);
-      }
-      .dsh-plugin-toggle-chip__thumb {
+      .dsh-ru-en-icon::after {
+        content: '';
+        display: none;
         position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 12px;
-        height: 12px;
+        top: 5px;
+        right: 5px;
+        box-sizing: border-box;
+        width: 6px;
+        height: 6px;
         border-radius: 50%;
-        background: var(--dsw-alias-switch-thumb);
-        transition: transform 120ms ease, background-color 120ms ease;
+        background: currentColor;
       }
-      .dsh-plugin-toggle-chip[data-active='true'] .dsh-plugin-toggle-chip__thumb {
-        transform: translateX(12px);
-        background: var(--dsw-alias-label-primary-foreground);
+      .dsh-ru-en-icon[data-active='true']::after {
+        display: block;
       }
-      .dsh-plugin-toggle-chip[data-error='true'][data-active='true'] {
-        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+      .dsh-ru-en-icon[data-busy='true']::after {
+        display: block;
+        border: 1.5px solid currentColor;
+        background: transparent;
       }
-      @media (hover: hover) {
-        .dsh-plugin-toggle-chip[data-active='false']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: var(--dsw-alias-interactive-bg-hover);
-        }
-        .dsh-plugin-toggle-chip[data-active='true']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: color-mix(
-            in srgb,
-            var(--dsw-alias-state-business-tertiary),
-            var(--dsw-alias-state-business-primary) 6%
-          );
-        }
-        .dsh-plugin-toggle-chip[data-error='true']:hover:not(:disabled):not([aria-disabled='true']) {
-          background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-        }
+      .dsh-ru-en-tooltip {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 8px);
+        z-index: 100;
+        box-sizing: border-box;
+        width: max-content;
+        max-width: min(240px, calc(100vw - 24px));
+        padding: 4px 8px;
+        border-radius: var(--dsw-radius-sm);
+        background: var(--dsw-alias-tooltip-bg);
+        color: var(--dsw-alias-tooltip-label);
+        font-family: var(--dsw-font-family, inherit);
+        font-size: 12px;
+        line-height: 18px;
+        font-weight: 400;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: break-word;
+        pointer-events: none;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateY(4px);
+        transition: opacity 120ms ease, transform 120ms ease;
       }
-      .dsh-plugin-toggle-chip:focus-visible {
-        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-        outline-offset: 2px;
-      }
-      .dsh-plugin-toggle-chip:disabled {
-        cursor: default;
+      .dsh-ru-en-icon-wrap:hover .dsh-ru-en-tooltip,
+      .dsh-ru-en-icon:focus-visible + .dsh-ru-en-tooltip {
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
       }
       @media (prefers-reduced-motion: reduce) {
-        .dsh-plugin-toggle-chip,
-        .dsh-plugin-toggle-chip__track,
-        .dsh-plugin-toggle-chip__thumb {
+        .dsh-ru-en-icon,
+        .dsh-ru-en-tooltip {
           transition: none;
         }
       }
@@ -1221,9 +1244,33 @@ window.__ModuleLoader__.load({
       return request
     }
 
+    /** Two opposing exchange arrows, drawn like the voice-dialog glyph. */
+    function BridgeGlyph() {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 18,
+        height: 18,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.15,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+      h('path', {
+        vectorEffect: 'non-scaling-stroke',
+        d: 'M2.6 5.1h10.5M10.35 2.45 12.9 5.1l-2.55 2.65',
+      }),
+      h('path', {
+        vectorEffect: 'non-scaling-stroke',
+        d: 'M13.4 10.9H2.9M5.65 8.25 3.1 10.9l2.55 2.65',
+      }))
+    }
+
     /**
-     * The compact RU⇄EN switch shown in the composer tool row of every
-     * Session. It is off by default for a new Session and persists per Session.
+     * The compact RU⇄EN toggle in the composer tool row. It is off by default
+     * for a new Session and persists per Session.
      */
     function SessionBridgeToggle(props) {
       const t = typeof props.t === 'function' ? props.t : (key) => en[key] || key
@@ -1232,32 +1279,36 @@ window.__ModuleLoader__.load({
       if (typeof sessionId !== 'string' || sessionId === '') return null
       const enabled = state.enabled === true
       const busy = state.status === 'loading' || state.status === 'saving'
-      const title = state.status === 'error' && state.error !== ''
-        ? `${t('sessionToggleError')} ${state.error}`
+      const failed = state.status === 'error'
+      const tooltip = failed
+        ? state.error !== '' ? `${t('sessionTipError')} ${state.error}` : t('sessionTipError')
         : state.status === 'loading'
-          ? t('sessionToggleLoading')
+          ? t('sessionTipLoading')
           : state.status === 'saving'
-            ? t('sessionToggleSaving')
-            : enabled ? t('sessionToggleOn') : t('sessionToggleOff')
-      return h('span', { style: { display: 'inline-flex', alignItems: 'center' } },
-        h('style', null, TOGGLE_CHIP_CSS),
-        h('button', {
-          type: 'button',
-          role: 'switch',
-          'aria-checked': enabled,
-          'aria-label': t('sessionToggleAria'),
-          title,
-          disabled: busy,
-          onClick: () => { switchSessionBridge(sessionId, !enabled) },
-          'data-ru-en-bridge-toggle': sessionId,
-          'data-active': enabled ? 'true' : 'false',
-          'data-busy': busy ? 'true' : 'false',
-          'data-error': state.status === 'error' ? 'true' : 'false',
-          className: 'dsh-plugin-toggle-chip',
-        },
-        h('span', { 'aria-hidden': 'true', className: 'dsh-plugin-toggle-chip__track' },
-          h('span', { className: 'dsh-plugin-toggle-chip__thumb' })),
-        h('span', null, t('sessionToggleShort'))))
+            ? t('sessionTipSaving')
+            : enabled ? t('sessionTipOn') : t('sessionTipOff')
+      const tipId = `dsh-ru-en-tip-${sessionId.replace(/[^A-Za-z0-9_-]/g, '')}`
+      return h(React.Fragment, null,
+        h('style', null, ICON_CSS),
+        h('span', { className: 'dsh-ru-en-icon-wrap' },
+          h('button', {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': enabled,
+            'aria-label': t('sessionToggleAria'),
+            'aria-describedby': tipId,
+            'aria-busy': busy ? true : undefined,
+            disabled: busy,
+            onMouseDown: (event) => event.preventDefault(),
+            onClick: () => { switchSessionBridge(sessionId, !enabled) },
+            'data-ru-en-bridge-toggle': sessionId,
+            'data-active': enabled ? 'true' : 'false',
+            'data-busy': busy ? 'true' : 'false',
+            'data-error': failed ? 'true' : 'false',
+            className: 'dsh-ru-en-icon',
+          },
+          h(BridgeGlyph)),
+          h('span', { id: tipId, role: 'tooltip', className: 'dsh-ru-en-tooltip' }, tooltip)))
     }
 
     /**
@@ -1977,7 +2028,7 @@ window.__ModuleLoader__.load({
         label: () => t('panel'),
       }, BridgeMark))
 
-      // Per-session bridge: composer switch, original-prompt decoration, and
+      // Per-session bridge: composer icon, original-prompt decoration, and
       // the Russian translation of a completed Turn's final answer.
       ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
         name: 'conversation.input.left',
