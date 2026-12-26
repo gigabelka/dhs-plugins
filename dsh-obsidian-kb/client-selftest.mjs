@@ -89,7 +89,7 @@ const ctx = {
   },
 }
 plugin.apply(ctx)
-assert.equal(registered.length, 4)
+assert.equal(registered.length, 7)
 const source = registered.find(entry => entry.options.id === 'obsidian-kb.source').component
 assert.equal(registered.find(entry => entry.options.id === 'obsidian-kb.source').options.name,
   'conversation.input.left', 'the source picker belongs to the composer tool row')
@@ -97,7 +97,12 @@ assert.equal(registered.find(entry => entry.options.id === 'obsidian-kb.source')
 const usage = registered.find(entry => entry.options.id === 'obsidian-kb.usage').component
 const searchView = registered.find(entry => entry.options.key === 'kb_search').component
 const readView = registered.find(entry => entry.options.key === 'kb_read').component
-assert.ok(source && usage && searchView && readView)
+const askView = registered.find(entry => entry.options.key === 'kb_ask').component
+const modelPage = registered.find(entry => entry.options.name === 'main' && entry.options.key === '@local/dsh-obsidian-kb/model')
+const modelNav = registered.find(entry => entry.options.name === 'sidebar.panellist')
+assert.ok(source && usage && searchView && readView && askView && modelPage && modelNav)
+assert.equal(modelNav.options.id, '@local/dsh-obsidian-kb/model')
+assert.equal(modelNav.options.label(), 'База знаний')
 
 const t = ctx.locale.bind()
 
@@ -174,6 +179,51 @@ const toolError = render(searchView, {
 assert.match(toolError, /Ошибка базы знаний/)
 assert.match(toolError, /boom/)
 
+const askOkMeta = {
+  kb: {
+    kind: 'ask', status: 'ok', question: 'Что такое Records?',
+    answer: 'Records — неизменяемый ссылочный тип в C#.',
+    citations: [{
+      source: 'CSharp and .NET', note: 'Records', path: 'CSharp/08.11 - Records.md',
+      quote: 'Records — неизменяемый ссылочный тип.',
+    }],
+    sources: ['CSharp and .NET'], message: '', warning: '', truncated: false,
+  },
+}
+const askResultBlock = meta => ({ kind: 'tool-result', name: 'kb_ask', meta, isError: false, content: [], subCalls: [] })
+const askText = render(askView, { phase: 'start', block: { phase: 'start', argsRaw: '{"question":"Что такое Records?"}' } })
+assert.match(askText, /KB-субагент ищет ответ/)
+assert.match(askText, /Что такое Records\?/)
+
+const askResult = render(askView, { phase: 'result', block: askResultBlock(askOkMeta) })
+assert.match(askResult, /Ответ из базы знаний/)
+assert.match(askResult, /Records — неизменяемый ссылочный тип в C#\./)
+assert.match(askResult, /Records/)
+assert.match(askResult, /CSharp and \.NET · CSharp\/08\.11 - Records\.md/)
+assert.match(askResult, /Источники и цитаты: 1/)
+assert.match(askResult, /Records — неизменяемый ссылочный тип\./)
+
+const askEmpty = render(askView, {
+  phase: 'result',
+  block: askResultBlock({ kb: { kind: 'ask', status: 'empty', question: 'Про кванты?', answer: 'Нет материала.', citations: [], sources: ['Web Development'], message: '', warning: '', truncated: false } }),
+})
+assert.match(askEmpty, /В базе знаний нет материала по этому вопросу/)
+assert.match(askEmpty, /Нет материала\./)
+
+const askDisabled = render(askView, {
+  phase: 'result',
+  block: askResultBlock({ kb: { kind: 'ask', status: 'disabled', question: 'Что такое Records?', answer: '', citations: [], sources: [], message: '', warning: '', truncated: false } }),
+})
+assert.match(askDisabled, /База знаний выключена/)
+assert.match(askDisabled, /нижней строке композера/)
+
+const askBadQuestion = render(askView, {
+  phase: 'result',
+  block: askResultBlock({ kb: { kind: 'ask', status: 'invalid-question', question: '', answer: '', citations: [], sources: [], message: '', warning: '', truncated: false } }),
+})
+assert.match(askBadQuestion, /Пустой вопрос к базе знаний/)
+assert.match(askBadQuestion, /один конкретный вопрос/)
+
 function snapshotOf(roots) {
   const nodes = new Map()
   roots.forEach((root, index) => nodes.set(`k${index}`, { kind: 'tool-call', data: { root } }))
@@ -214,6 +264,11 @@ const nestedProgram = {
 const nested = badge([nestedProgram])
 assert.match(nested, /Прочитана заметка из базы знаний: CSharp and \.NET/)
 
+const asked = badge([askResultBlock(askOkMeta)])
+assert.match(asked, /KB-субагент ответил: CSharp and \.NET/)
+assert.match(asked, /«Records»/)
+assert.doesNotMatch(asked, /Прочитана заметка из базы знаний:/)
+
 // The badge reports the real number of matched notes even though only four
 // titles fit in the compact line.
 const sixHits = {
@@ -245,11 +300,10 @@ function findNode(node, predicate) {
 }
 
 /**
- * Mount the real SourcePicker with enough hook scheduling to run its async
- * state load and click-driven popover updates. The fake Host mirrors the real
- * per-session state contract.
+ * Mount a real plugin component with enough hook scheduling to run its async
+ * load and click-driven updates.
  */
-async function mountSourcePicker(sessionId) {
+async function mountComponent(component, props) {
   hooks.index = 0
   hooks.list = []
   hooks.effects = []
@@ -263,7 +317,7 @@ async function mountSourcePicker(sessionId) {
     scheduled = false
     hooks.index = 0
     hooks.pending = []
-    tree = source({ sessionId, t })
+    tree = component({ t, ...props })
     const pendingEffects = hooks.pending
     hooks.pending = []
     for (const run of pendingEffects) run()
@@ -294,36 +348,50 @@ async function mountSourcePicker(sessionId) {
   }
 }
 
+const mountSourcePicker = sessionId => mountComponent(source, { sessionId })
+const mountModelPage = () => mountComponent(modelPage.component, {})
+
 const sources = [
   { id: 'vault:CSharp', label: 'CSharp and .NET', count: 552 },
   { id: 'vault:Web', label: 'Web Development', count: 271 },
 ]
 const hostSelections = new Map()
 const fetchCalls = []
+let hostModel = null
+const modelProviders = [
+  { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner' }] },
+  { id: 'other', name: 'Other', models: [{ id: 'other-model', name: 'Other Model' }] },
+]
+const jsonResponse = value => ({ ok: true, status: 200, json: async () => value })
+const stateFor = (sessionId, selection) => {
+  const selected = Array.isArray(selection) ? selection : []
+  const known = new Set(sources.map(source => source.id))
+  return {
+    ok: true, available: true, error: '', sources, total: 823,
+    selection: selected, explicit: hostSelections.has(sessionId),
+    missing: selected.filter(id => !known.has(id)),
+  }
+}
+const modelState = () => ({
+  ok: true, selection: hostModel, inherited: hostModel === null, storedSelection: hostModel, warning: '',
+  providers: modelProviders,
+})
 globalThis.fetch = async (url, options) => {
   const body = JSON.parse(options.body)
   fetchCalls.push({ url, body })
   if (url === '/api/dsh-obsidian-kb/state') {
-    const explicit = hostSelections.has(body.sessionId)
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        ok: true, available: true, error: '', sources, total: 823,
-        selection: hostSelections.get(body.sessionId) ?? 'off', explicit,
-      }),
-    }
+    return jsonResponse(stateFor(body.sessionId, hostSelections.get(body.sessionId) ?? []))
   }
   if (url === '/api/dsh-obsidian-kb/select') {
     hostSelections.set(body.sessionId, body.selection)
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        ok: true, available: true, error: '', sources, total: 823,
-        selection: body.selection, explicit: true,
-      }),
-    }
+    return jsonResponse(stateFor(body.sessionId, body.selection))
+  }
+  if (url === '/api/dsh-obsidian-kb/model') {
+    return jsonResponse(modelState())
+  }
+  if (url === '/api/dsh-obsidian-kb/model/select') {
+    hostModel = body.selection
+    return jsonResponse(modelState())
   }
   throw new Error(`unexpected URL: ${url}`)
 }
@@ -331,6 +399,7 @@ globalThis.fetch = async (url, options) => {
 storage.clear()
 hostSelections.clear()
 fetchCalls.length = 0
+hostModel = null
 
 // A brand-new interactive session starts collapsed, off, and makes that
 // default explicit without rendering the old under-composer dock.
@@ -345,57 +414,120 @@ assert.deepEqual(fetchCalls.map(call => call.url), [
   '/api/dsh-obsidian-kb/state',
   '/api/dsh-obsidian-kb/select',
 ])
-assert.equal(fetchCalls[1].body.selection, 'off', 'the picker makes its off default explicit')
-assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), 'off')
+assert.deepEqual(fetchCalls[1].body.selection, [], 'the picker makes its empty default explicit')
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), '[]')
 
-// The icon opens a labelled popover with one radio per source; the off option
-// is selected. Choosing another source persists it and closes the popover.
+// The icon opens a labelled popover with one checkbox per source and no All
+// option. Toggling keeps the popover open so several bases can be chosen.
 await fresh.act(() => freshTrigger().props.onClick())
 assert.equal(freshTrigger().props['aria-expanded'], true, 'clicking the icon opens the source popover')
 const freshDialog = findNode(fresh.tree, node => node.props?.role === 'dialog')
 assert.ok(freshDialog, 'the source popover is rendered')
 assert.equal(freshDialog.props['aria-label'], 'Источник базы знаний')
-assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'off').props.checked, true)
-assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'all').props.checked, false)
-assert.match(textOf(freshDialog), /Все источники · 823/)
+assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === '').props.checked, true)
+assert.equal(findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'all'), null, 'the All-sources option is gone')
+assert.doesNotMatch(textOf(freshDialog), /Все источники/)
 assert.match(textOf(freshDialog), /CSharp and \.NET · 552/)
+assert.match(textOf(freshDialog), /Web Development · 271/)
 assert.match(textOf(freshDialog), /Не использовать базу знаний/)
 assert.match(textOf(freshDialog), /ответы без базы знаний/)
-const allRadio = findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'all')
-await fresh.act(() => allRadio.props.onChange())
-assert.equal(hostSelections.get('session-default-off'), 'all', 'choosing all sources sends the selection to the Host')
-assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), 'all')
-assert.equal(freshTrigger().props['data-active'], 'true', 'the icon becomes active after choosing a source')
-assert.equal(freshTrigger().props['aria-expanded'], false, 'choosing a source closes the popover')
-assert.equal(findNode(fresh.tree, node => node.props?.role === 'dialog'), null)
-assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /все источники · 823/)
+const csharpInput = () => findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'vault:CSharp')
+await fresh.act(() => csharpInput().props.onChange())
+assert.deepEqual(hostSelections.get('session-default-off'), ['vault:CSharp'], 'checking a base sends the array to the Host')
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), '["vault:CSharp"]')
+assert.equal(freshTrigger().props['data-active'], 'true', 'the icon becomes active after choosing a base')
+assert.equal(freshTrigger().props['aria-expanded'], true, 'the popover stays open for multi-select')
+assert.ok(findNode(fresh.tree, node => node.props?.role === 'dialog'), 'the popover is still rendered while choosing more bases')
+assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /База знаний: CSharp and \.NET · 552/)
+const webInput = () => findNode(fresh.tree, node => node.type === 'input' && node.props.value === 'vault:Web')
+await fresh.act(() => webInput().props.onChange())
+assert.deepEqual(hostSelections.get('session-default-off'), ['vault:CSharp', 'vault:Web'])
+assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /CSharp and \.NET, Web Development/)
+await fresh.act(() => csharpInput().props.onChange())
+assert.deepEqual(hostSelections.get('session-default-off'), ['vault:Web'])
+assert.match(textOf(findNode(fresh.tree, node => node.props?.role === 'tooltip')), /База знаний: Web Development · 271/)
+const offInput = () => findNode(fresh.tree, node => node.type === 'input' && node.props.value === '')
+await fresh.act(() => offInput().props.onChange())
+assert.deepEqual(hostSelections.get('session-default-off'), [], 'the Do-not-use option clears all bases')
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-default-off'), '[]')
+assert.equal(freshTrigger().props['data-active'], 'false')
 fresh.unmount()
 
-// A previously cached choice for the same session is still restored when the
-// Host has no explicit record for it (for example after the state file reset).
+// A legacy cached "all" widens to the concrete bases once and is stored as an array.
 storage.set('dsh-obsidian-kb:selection:session-cached-all', 'all')
 fetchCalls.length = 0
 const cached = await mountSourcePicker('session-cached-all')
 const cachedTrigger = findNode(cached.tree, node => node.props?.className === 'dsh-okb-trigger')
 assert.equal(cachedTrigger.props['data-active'], 'true', 'the cached choice is restored into the icon state')
 await cached.act(() => cachedTrigger.props.onClick())
-assert.equal(findNode(cached.tree, node => node.type === 'input' && node.props.value === 'all').props.checked, true)
-assert.equal(hostSelections.get('session-cached-all'), 'all')
+assert.equal(findNode(cached.tree, node => node.type === 'input' && node.props.value === 'vault:CSharp').props.checked, true)
+assert.equal(findNode(cached.tree, node => node.type === 'input' && node.props.value === 'vault:Web').props.checked, true)
+assert.deepEqual(hostSelections.get('session-cached-all'), ['vault:CSharp', 'vault:Web'])
 assert.deepEqual(fetchCalls.map(call => call.url), [
   '/api/dsh-obsidian-kb/state',
   '/api/dsh-obsidian-kb/select',
 ])
+assert.equal(storage.get('dsh-obsidian-kb:selection:session-cached-all'), '["vault:CSharp","vault:Web"]')
 cached.unmount()
 
-// One session enabling all sources must not change another new session's default.
-hostSelections.set('session-enabled', 'all')
-storage.set('dsh-obsidian-kb:selection:session-enabled', 'all')
+// A cached array is restored too, and one session's bases do not leak into another.
+storage.set('dsh-obsidian-kb:selection:session-cached-json', '["vault:Web"]')
+fetchCalls.length = 0
+const cachedJson = await mountSourcePicker('session-cached-json')
+const cachedJsonTrigger = findNode(cachedJson.tree, node => node.props?.className === 'dsh-okb-trigger')
+assert.equal(cachedJsonTrigger.props['data-active'], 'true')
+await cachedJson.act(() => cachedJsonTrigger.props.onClick())
+assert.equal(findNode(cachedJson.tree, node => node.type === 'input' && node.props.value === 'vault:Web').props.checked, true)
+assert.equal(findNode(cachedJson.tree, node => node.type === 'input' && node.props.value === 'vault:CSharp').props.checked, false)
+assert.deepEqual(hostSelections.get('session-cached-json'), ['vault:Web'])
+cachedJson.unmount()
+
+hostSelections.set('session-enabled', ['vault:CSharp', 'vault:Web'])
+storage.set('dsh-obsidian-kb:selection:session-enabled', '["vault:CSharp","vault:Web"]')
 fetchCalls.length = 0
 const separate = await mountSourcePicker('session-separate-off')
 const separateTrigger = findNode(separate.tree, node => node.props?.className === 'dsh-okb-trigger')
 assert.equal(separateTrigger.props['data-active'], 'false', 'another new session still defaults to off')
 await separate.act(() => separateTrigger.props.onClick())
-assert.equal(findNode(separate.tree, node => node.type === 'input' && node.props.value === 'off').props.checked, true)
+assert.equal(findNode(separate.tree, node => node.type === 'input' && node.props.value === '').props.checked, true)
 separate.unmount()
+
+// A vanished selected base is visible as a warning and never silently dropped.
+hostSelections.set('session-missing', ['vault:CSharp', 'vault:Gone'])
+const missing = await mountSourcePicker('session-missing')
+const missingTrigger = findNode(missing.tree, node => node.props?.className === 'dsh-okb-trigger')
+assert.equal(missingTrigger.props['data-active'], 'false')
+assert.equal(missingTrigger.props['data-missing'], 'true')
+assert.match(textOf(findNode(missing.tree, node => node.props?.role === 'tooltip')), /vault:Gone/)
+await missing.act(() => missingTrigger.props.onClick())
+assert.match(textOf(findNode(missing.tree, node => node.props?.role === 'dialog')), /Часть выбранных баз больше не найдена/)
+const missingInput = findNode(missing.tree, node => node.type === 'input' && node.props.value === 'vault:Gone')
+assert.ok(missingInput)
+assert.equal(missingInput.props.checked, true)
+assert.equal(missingInput.props.disabled, true)
+missing.unmount()
+
+// The left-sidebar page lists live DSH models and stores a global subagent choice.
+fetchCalls.length = 0
+hostModel = null
+const modelPageMounted = await mountModelPage()
+assert.deepEqual(fetchCalls.map(call => call.url), ['/api/dsh-obsidian-kb/model'])
+const modelText = textOf(modelPageMounted.tree)
+assert.match(modelText, /Модель KB-субагента/)
+assert.match(modelText, /Каждый вызов kb_ask запускает нового KB-субагента/)
+assert.match(modelText, /Как в основной сессии/)
+assert.match(modelText, /DeepSeek Chat/)
+assert.match(modelText, /DeepSeek Reasoner/)
+assert.match(modelText, /наследует модель основной сессии/)
+const modelSelect = () => findNode(modelPageMounted.tree, node => node.type === 'select')
+assert.equal(modelSelect().props.value, '')
+await modelPageMounted.act(() => modelSelect().props.onChange({ target: { value: JSON.stringify(['deepseek', 'deepseek-reasoner']) } }))
+assert.deepEqual(hostModel, { provider: 'deepseek', model: 'deepseek-reasoner' })
+assert.equal(modelSelect().props.value, JSON.stringify(['deepseek', 'deepseek-reasoner']))
+assert.match(textOf(modelPageMounted.tree), /Выбрано: DeepSeek · DeepSeek Reasoner/)
+await modelPageMounted.act(() => modelSelect().props.onChange({ target: { value: '' } }))
+assert.equal(hostModel, null)
+assert.match(textOf(modelPageMounted.tree), /наследует модель основной сессии/)
+modelPageMounted.unmount()
 
 console.log('ok — obsidian-kb client selftest passed')

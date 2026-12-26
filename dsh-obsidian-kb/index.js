@@ -1,15 +1,18 @@
 /**
  * Obsidian knowledge base — host half.
  *
- * Declares two read-only tools for the agent:
+ * The main Session sees only `kb_ask`: one question, delegated to a fresh
+ * restricted subagent that searches and reads the notes selected by the user.
+ * Only that subagent receives the direct read-only tools:
  *
  * - `kb_search` ranks Markdown notes of the user's Obsidian vault by relevance;
  * - `kb_read` returns a line window of one note found by `kb_search`.
  *
- * The user chooses the active source from the composer tool row (client half).
- * That choice is stored per Session in this process and is persisted to a
- * small JSON file. Tools always honour it: `all` searches every discovered
- * vault, a source id limits both tools to that vault, and `off` disables them.
+ * The user chooses one or more bases per Session from the composer tool row
+ * (client half). That choice is stored in this process and persisted to a small
+ * JSON file. A delegated Session receives a snapshot of the parent's selection
+ * and never widens it. The optional global model override for the KB subagent
+ * is stored in the same file and chosen from the left sidebar page.
  *
  * Only files below the configured vault root are indexed. Request paths are
  * looked up in that index rather than joined to the filesystem, so a model
@@ -20,12 +23,15 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 
 export const inject = ['tools', 'webServer']
 
 export const API_PREFIX = '/api/dsh-obsidian-kb'
 export const STATE_PATH = `${API_PREFIX}/state`
 export const SELECT_PATH = `${API_PREFIX}/select`
+export const MODEL_PATH = `${API_PREFIX}/model`
+export const MODEL_SELECT_PATH = `${API_PREFIX}/model/select`
 
 const DEFAULT_VAULT_ROOT = 'C:\\MyProjects\\obsidian\\obsidian'
 const MAX_RESULTS_LIMIT = 10
@@ -33,6 +39,14 @@ const MAX_READ_LINES_LIMIT = 400
 const MAX_READ_CHARS = 16000
 const MAX_QUERY_LENGTH = 400
 const MAX_SESSION_ID_LENGTH = 200
+const MAX_QUESTION_LENGTH = 2000
+const MAX_ANSWER_CHARS = 6000
+const MAX_CITATIONS = 8
+const MAX_CITATION_QUOTE = 400
+const MAX_CATALOG_PROVIDERS = 40
+const MAX_CATALOG_MODELS = 200
+const KB_SUBAGENT_PROVIDER = 'spawn'
+const KB_SUBAGENT_LABEL = 'KB research'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.obsidian', '.trash'])
 
@@ -458,6 +472,27 @@ const READ_OUTPUT = {
   additionalProperties: false,
 }
 
+const CITATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    source: { type: 'string' }, note: { type: 'string' }, path: { type: 'string' }, quote: { type: 'string' },
+  },
+  required: ['source', 'note', 'path', 'quote'],
+  additionalProperties: false,
+}
+
+const ASK_OUTPUT = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string' }, status: { type: 'string' }, question: { type: 'string' },
+    answer: { type: 'string' }, citations: { type: 'array', items: CITATION_SCHEMA },
+    sources: { type: 'array', items: { type: 'string' } },
+    message: { type: 'string' }, warning: { type: 'string' }, truncated: { type: 'boolean' },
+  },
+  required: ['kind', 'status', 'question', 'answer', 'citations', 'sources', 'message', 'warning', 'truncated'],
+  additionalProperties: false,
+}
+
 /** @returns {object} a search value with every declared field present. */
 function searchValue(status, query, extra = {}) {
   return {
@@ -472,6 +507,15 @@ function readValue(status, relPath, extra = {}) {
     kind: 'read', status, path: extra.path ?? String(relPath ?? ''), title: extra.title ?? '', source: extra.source ?? '',
     text: extra.text ?? '', from: extra.from ?? 0, to: extra.to ?? 0, totalLines: extra.totalLines ?? 0,
     nextOffset: extra.nextOffset ?? 0, message: extra.message ?? '',
+  }
+}
+
+/** @returns {object} an ask value with every declared field present. */
+function askValue(status, question, extra = {}) {
+  return {
+    kind: 'ask', status, question: question ?? '', answer: extra.answer ?? '',
+    citations: extra.citations ?? [], sources: extra.sources ?? [], message: extra.message ?? '',
+    warning: extra.warning ?? '', truncated: extra.truncated === true,
   }
 }
 
@@ -502,6 +546,41 @@ function renderSearch(value) {
   }
   if (value.status === 'invalid-query') {
     return 'Запрос к базе знаний пуст или состоит только из служебных слов. Укажи в query содержательные ключевые слова.'
+  }
+  return `База знаний недоступна: ${value.message || 'неизвестная ошибка'}`
+}
+
+/** @param {object} value - validated ask value @returns {string} model-facing text. */
+function renderAsk(value) {
+  if (value.status === 'ok') {
+    const lines = [
+      `Ответ KB-субагента по выбранным базам знаний (вопрос: ${value.question}):`,
+      '',
+      value.answer,
+    ]
+    if (value.citations.length > 0) {
+      lines.push('', 'Источники и подтверждающие цитаты:')
+      value.citations.forEach((citation, index) => {
+        lines.push(`[${index + 1}] ${citation.source} — «${citation.note}» (${citation.path})`)
+        lines.push(`Цитата: ${citation.quote}`)
+      })
+    }
+    if (value.warning !== '') lines.push('', `Предупреждение: ${value.warning}`)
+    return lines.join('\n')
+  }
+  if (value.status === 'empty') {
+    return value.answer !== ''
+      ? value.answer
+      : `В выбранных базах знаний не нашлось материала по вопросу «${value.question}». Не выдавай общие знания за содержимое базы.`
+  }
+  if (value.status === 'disabled') {
+    return 'База знаний отключена для этой сессии: не выбрано ни одной базы. Выберите базы по иконке книги в нижней строке композера.'
+  }
+  if (value.status === 'invalid-question') {
+    return 'Вопрос к базе знаний пуст или слишком длинный. Укажи один конкретный вопрос с ключевыми словами.'
+  }
+  if (value.status === 'error') {
+    return `KB-субагент не смог ответить: ${value.message || 'неизвестная ошибка'}`
   }
   return `База знаний недоступна: ${value.message || 'неизвестная ошибка'}`
 }
@@ -548,6 +627,15 @@ function presentationMeta(value) {
       }
     }
     return { kb: { kind: 'search', status: value.status, query: value.query, sources: value.sources, message: value.message } }
+  }
+  if (value.kind === 'ask') {
+    return {
+      kb: {
+        kind: 'ask', status: value.status, question: value.question, answer: value.answer,
+        citations: value.citations, sources: value.sources, message: value.message,
+        warning: value.warning, truncated: value.truncated,
+      },
+    }
   }
   if (value.status === 'ok') {
     return {
@@ -676,6 +764,154 @@ function route(operation) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Model catalog and KB-subagent reply parsing                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Read an optional Cordis service without turning its absence into a crash.
+ * @param {any} ctx - Host context or a test stub.
+ * @param {string} name - service name.
+ * @returns {any} the service, when present.
+ */
+function service(ctx, name) {
+  if (ctx !== null && typeof ctx === 'object' && typeof ctx.get === 'function') {
+    try { return ctx.get(name) } catch { return undefined }
+  }
+  return ctx !== null && typeof ctx === 'object' ? ctx[name] : undefined
+}
+
+/** @param {unknown} value @returns {{provider:string, model:string} | null} */
+function modelRouteOrNull(value) {
+  if (value === null || typeof value !== 'object') return null
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+  const model = typeof value.model === 'string' ? value.model.trim() : ''
+  if (provider === '' || model === '') return null
+  return { provider, model }
+}
+
+/**
+ * Read the live model catalog for the left-sidebar selector.
+ * @param {any} ctx - Host context.
+ * @returns {Promise<{providers: Array<any>}>}
+ */
+async function loadModelCatalog(ctx) {
+  const llm = service(ctx, 'llm')
+  if (llm === null || llm === undefined || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+    throw new KbError('LLM_UNAVAILABLE', 'Сервис моделей LLM недоступен в этой сборке DSH.', 503)
+  }
+  let entries
+  try {
+    entries = await llm.listProviders()
+  } catch {
+    throw new KbError('MODEL_CATALOG_UNAVAILABLE', 'Не удалось получить список провайдеров моделей.', 503)
+  }
+  const providers = []
+  for (const entry of Array.isArray(entries) ? entries.slice(0, MAX_CATALOG_PROVIDERS) : []) {
+    if (entry === null || typeof entry !== 'object' || typeof entry.id !== 'string' || entry.id === '') continue
+    let models = []
+    let unavailable = false
+    try {
+      models = await llm.listModels(entry.id)
+    } catch {
+      unavailable = true
+    }
+    const seen = new Set()
+    const listed = []
+    for (const model of Array.isArray(models) ? models : []) {
+      if (model === null || typeof model !== 'object' || typeof model.id !== 'string' || model.id === '' || seen.has(model.id)) continue
+      seen.add(model.id)
+      listed.push({
+        id: model.id,
+        name: typeof model.name === 'string' && model.name.trim() !== '' ? model.name.trim() : model.id,
+      })
+      if (listed.length >= MAX_CATALOG_MODELS) break
+    }
+    providers.push({
+      id: entry.id,
+      name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : entry.id,
+      models: listed,
+      ...(unavailable ? { unavailable: true } : {}),
+    })
+  }
+  return { providers }
+}
+
+/** @param {{providers:Array<any>}} catalog @param {any} route @returns {boolean} */
+function catalogHasRoute(catalog, route) {
+  if (route === null || route === undefined) return false
+  return catalog.providers.some(provider => provider.id === route.provider
+    && provider.models.some(model => model.id === route.model))
+}
+
+/** @param {string} text @param {number} max @returns {{text:string, truncated:boolean}} */
+function clampText(text, max) {
+  const chars = Array.from(String(text ?? ''))
+  if (chars.length <= max) return { text: chars.join(''), truncated: false }
+  return { text: `${chars.slice(0, max).join('')}…`, truncated: true }
+}
+
+/**
+ * Parse the librarian's final answer. The prompt asks it to emit one JSON
+ * object, but a plain-text answer is still accepted without losing content.
+ * @param {string} raw - final answer text produced by the subagent.
+ * @returns {{status:'ok'|'empty', answer:string, citations:Array<{source:string,note:string,path:string,quote:string}>, truncated:boolean, structured:boolean}}
+ */
+function parseLibrarianReply(raw) {
+  const original = String(raw ?? '').trim()
+  let parsed
+  const candidates = []
+  if (original.startsWith('{') || original.startsWith('```')) candidates.push(original)
+  const first = original.indexOf('{')
+  const last = original.lastIndexOf('}')
+  if (first >= 0 && last > first) candidates.push(original.slice(first, last + 1))
+  for (const candidate of candidates) {
+    let text = candidate.trim()
+    if (text.startsWith('```')) {
+      text = text.replace(/^```[a-zA-Z0-9_-]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim()
+    }
+    try {
+      const value = JSON.parse(text)
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        parsed = value
+        break
+      }
+    } catch {
+      // Try the next candidate, then fall back to plain text.
+    }
+  }
+  if (parsed === undefined) {
+    const clamped = clampText(original, MAX_ANSWER_CHARS)
+    return {
+      status: clamped.text === '' ? 'empty' : 'ok', answer: clamped.text,
+      citations: [], truncated: clamped.truncated, structured: false,
+    }
+  }
+  const rawStatus = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : ''
+  const rawAnswer = typeof parsed.answer === 'string' ? parsed.answer.trim() : ''
+  const answer = clampText(rawAnswer, MAX_ANSWER_CHARS)
+  const citations = []
+  const seen = new Set()
+  for (const item of Array.isArray(parsed.citations) ? parsed.citations : []) {
+    if (item === null || typeof item !== 'object' || citations.length >= MAX_CITATIONS) continue
+    const source = typeof item.source === 'string' ? item.source.trim() : ''
+    const note = typeof item.note === 'string' ? item.note.trim()
+      : typeof item.title === 'string' ? item.title.trim() : ''
+    const path = typeof item.path === 'string' ? item.path.trim() : ''
+    const quote = typeof item.quote === 'string' ? item.quote.trim() : ''
+    if ((source === '' && note === '' && path === '') || quote === '') continue
+    const key = `${path}\u0000${quote}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    citations.push({ source, note, path, quote: clampText(quote, MAX_CITATION_QUOTE).text })
+  }
+  const empty = rawStatus === 'empty' || answer.text === ''
+  return {
+    status: empty ? 'empty' : 'ok', answer: answer.text, citations: empty ? [] : citations,
+    truncated: answer.truncated, structured: true,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Configuration, persistence and plugin entry                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -702,25 +938,62 @@ export function resolveConfig(raw) {
   }
 }
 
-/** @param {string} stateFile @returns {Map<string,string>} previously saved Session selections. */
-function loadSelections(stateFile) {
+/**
+ * Normalize one persisted Session selection. Version 1 stored a single source
+ * id (or `off`/`all`); version 2 stores an array of source ids. A legacy `all`
+ * stays recognizable until the current index can expand it to concrete ids.
+ * @param {unknown} value - stored selection.
+ * @returns {string[] | 'all'} normalized selection.
+ */
+function normalizeStoredSelection(value) {
+  if (value === 'all') return 'all'
+  if (Array.isArray(value)) {
+    const result = []
+    const seen = new Set()
+    for (const item of value) {
+      if (typeof item !== 'string') continue
+      const id = item.trim()
+      if (id === '' || id === 'all' || id === 'off' || id.length > 300 || seen.has(id)) continue
+      seen.add(id)
+      result.push(id)
+      if (result.length >= 100) break
+    }
+    return result
+  }
+  if (typeof value === 'string') {
+    const id = value.trim()
+    if (id === '' || id === 'off') return []
+    return id.length <= 300 ? [id] : []
+  }
+  return []
+}
+
+/** @param {string} stateFile @returns {{selections: Map<string, string[] | 'all'>, model: {provider:string, model:string} | null}} */
+function loadState(stateFile) {
+  const selections = new Map()
+  let model = null
   try {
     const parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
     if (parsed !== null && typeof parsed === 'object' && parsed.selections !== null && typeof parsed.selections === 'object') {
-      return new Map(Object.entries(parsed.selections).filter(([key, value]) => isSessionId(key) && typeof value === 'string'))
+      for (const [key, value] of Object.entries(parsed.selections)) {
+        if (isSessionId(key)) selections.set(key, normalizeStoredSelection(value))
+      }
     }
+    model = modelRouteOrNull(parsed !== null && typeof parsed === 'object' ? parsed.model : null)
   } catch {
     // Missing or malformed state is not an error: every Session then starts with "off".
   }
-  return new Map()
+  return { selections, model }
 }
 
-/** @param {string} stateFile @param {Map<string,string>} selections */
-function saveSelections(stateFile, selections) {
+/** @param {string} stateFile @param {Map<string,string[] | 'all'>} selections @param {{provider:string, model:string} | null} model */
+function saveState(stateFile, selections, model) {
   try {
     mkdirSync(dirname(stateFile), { recursive: true })
     const temp = `${stateFile}.${process.pid}.tmp`
-    writeFileSync(temp, JSON.stringify({ version: 1, selections: Object.fromEntries(selections) }, null, 2), 'utf8')
+    writeFileSync(temp, JSON.stringify({
+      version: 2, selections: Object.fromEntries(selections), model,
+    }, null, 2), 'utf8')
     renameSync(temp, stateFile)
   } catch {
     // Persistence is best-effort; the in-memory selection still applies.
@@ -735,7 +1008,15 @@ function saveSelections(stateFile, selections) {
 export function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
   let index = null
-  const selections = loadSelections(config.stateFile)
+  const loaded = loadState(config.stateFile)
+  const selections = loaded.selections
+  let globalModel = loaded.model
+  /** @type {Map<string, {sourceIds: string[], parentSessionId: string}>} */
+  const childScopes = new Map()
+  /** @type {Set<string>} */
+  const reservedChildren = new Set()
+  /** @type {Map<string, () => void>} */
+  const childDisposers = new Map()
 
   const ensureIndex = (force = false) => {
     if (index !== null && index.ok && !force && Date.now() - index.builtAt < config.refreshMs) return index
@@ -743,12 +1024,30 @@ export function apply(ctx, rawConfig) {
     return index
   }
 
-  const effectiveSelection = (currentIndex, raw) => {
-    if (raw === 'all' || raw === 'off') return raw
-    // A stored source id is kept even when its folder disappeared. Mapping it
-    // to "all" would silently widen the user's chosen scope.
-    if (typeof raw === 'string' && raw !== '') return raw
-    return 'off'
+  /**
+   * Expand one stored selection into source ids. `all` is only a legacy
+   * version-1 value; new writes always store an explicit array. Unknown ids
+   * are kept so a vanished base is reported instead of silently widening scope.
+   * @param {any} currentIndex - current vault index.
+   * @param {any} raw - stored selection.
+   * @returns {string[]}
+   */
+  const selectionIds = (currentIndex, raw) => {
+    if (raw === 'all') return currentIndex.sources.map(source => source.id)
+    if (Array.isArray(raw)) {
+      const result = []
+      const seen = new Set()
+      for (const value of raw) {
+        if (typeof value !== 'string') continue
+        const id = value.trim()
+        if (id === '' || id === 'all' || id === 'off' || seen.has(id)) continue
+        seen.add(id)
+        result.push(id)
+      }
+      return result
+    }
+    if (typeof raw === 'string' && raw !== '' && raw !== 'off') return [raw]
+    return []
   }
 
   const describeState = (sessionId) => {
@@ -758,7 +1057,8 @@ export function apply(ctx, rawConfig) {
     // interactive picker makes its own visible default (off for a new session)
     // explicit on mount; a delegated session that never showed the picker
     // stays safely off.
-    const selection = effectiveSelection(currentIndex, selections.get(sessionId) ?? 'off')
+    const selection = selectionIds(currentIndex, selections.get(sessionId))
+    const known = new Set(currentIndex.sources.map(source => source.id))
     return {
       ok: true,
       available: currentIndex.ok,
@@ -768,39 +1068,36 @@ export function apply(ctx, rawConfig) {
       total: currentIndex.sources.reduce((sum, source) => sum + source.count, 0),
       selection,
       explicit,
+      missing: selection.filter(id => !known.has(id)),
     }
   }
 
-  /** @param {string} sessionId @returns {Set<string> | null} allowed source ids, or null when disabled. */
-  const allowedSources = (sessionId) => {
-    const currentIndex = ensureIndex()
-    const selection = effectiveSelection(currentIndex, selections.get(sessionId) ?? 'off')
-    if (selection === 'off') return { disabled: true, ids: null, labels: [], missing: false, missingId: '' }
-    if (selection === 'all') {
-      return {
-        disabled: false, ids: new Set(currentIndex.sources.map(source => source.id)),
-        labels: currentIndex.sources.map(source => source.label), missing: false, missingId: '',
-      }
+  /** @param {any} currentIndex @param {string[]} ids @returns {any} */
+  const scopeFromIds = (currentIndex, ids) => {
+    if (ids.length === 0) return { disabled: true, ids: null, labels: [], missing: [], sources: [] }
+    const byId = new Map(currentIndex.sources.map(source => [source.id, source]))
+    const sources = ids.map(id => byId.get(id)).filter(source => source !== undefined)
+    return {
+      disabled: false,
+      ids: new Set(ids),
+      labels: sources.map(source => source.label),
+      missing: ids.filter(id => !byId.has(id)),
+      sources,
     }
-    const source = currentIndex.sources.find(candidate => candidate.id === selection)
-    if (source === undefined) {
-      return { disabled: false, ids: new Set(), labels: [], missing: true, missingId: selection }
-    }
-    return { disabled: false, ids: new Set([source.id]), labels: [source.label], missing: false, missingId: '' }
   }
 
-  const missingScopeMessage = scope => `Выбранный источник «${scope.missingId}» больше не найден в папке базы знаний. Выберите другой источник в выборе источника в нижней строке композера.`
+  const missingScopeMessage = scope => `Выбранные источники больше не найдены в папке базы знаний: ${scope.missing.join(', ')}. Выберите базы заново в поповере по иконке книги в нижней строке композера.`
 
-  const runSearch = (rawArgs, sessionId) => {
+  /** @param {any} rawArgs @param {any} scope @returns {object} */
+  const runSearch = (rawArgs, scope) => {
     const args = rawArgs !== null && typeof rawArgs === 'object' ? rawArgs : {}
     const query = typeof args.query === 'string' ? args.query.trim() : ''
     if (query === '') return searchValue('invalid-query', '')
     if (queryTerms(query).length === 0) return searchValue('invalid-query', query)
     const currentIndex = ensureIndex()
     if (!currentIndex.ok) return searchValue('unavailable', query, { message: currentIndex.error })
-    const scope = allowedSources(sessionId)
     if (scope.disabled) return searchValue('disabled', query)
-    if (scope.missing) return searchValue('unavailable', query, { message: missingScopeMessage(scope) })
+    if (scope.missing.length > 0) return searchValue('unavailable', query, { message: missingScopeMessage(scope) })
     if (currentIndex.sources.length === 0) return searchValue('unavailable', query, { message: 'Не найдено ни одной заметки Markdown.' })
     let limit = Number(args.limit)
     if (!Number.isFinite(limit)) limit = config.maxResults
@@ -810,21 +1107,28 @@ export function apply(ctx, rawConfig) {
     return searchValue('ok', query, { sources: [...new Set(hits.map(hit => hit.source))], hits, total: hits.length })
   }
 
-  const runRead = (rawArgs, sessionId) => {
+  /** @param {any} rawArgs @param {any} scope @returns {object} */
+  const runRead = (rawArgs, scope) => {
     const args = rawArgs !== null && typeof rawArgs === 'object' ? rawArgs : {}
     const requested = typeof args.path === 'string' ? args.path.trim() : ''
     if (requested === '') return readValue('not-found', '')
     const currentIndex = ensureIndex()
     if (!currentIndex.ok) return readValue('unavailable', requested, { message: currentIndex.error })
-    const scope = allowedSources(sessionId)
     if (scope.disabled) return readValue('disabled', requested)
-    if (scope.missing) return readValue('unavailable', requested, { message: missingScopeMessage(scope) })
+    if (scope.missing.length > 0) return readValue('unavailable', requested, { message: missingScopeMessage(scope) })
     const note = readIndexedNote(currentIndex, requested, Number(args.offset), Number(args.limit) || config.maxReadLines)
     if (note === null) return readValue('not-found', requested)
     if (scope.ids !== null && !scope.ids.has(note.sourceId)) {
       return readValue('not-selected', requested, { path: note.path, title: note.title, source: note.source })
     }
     return readValue('ok', requested, note)
+  }
+
+  /** @param {string} sessionId @returns {any} scope for the direct subagent tools. */
+  const directScope = (sessionId) => {
+    const entry = childScopes.get(sessionId)
+    if (entry === undefined) return { disabled: true, ids: null, labels: [], missing: [], sources: [] }
+    return scopeFromIds(ensureIndex(), entry.sourceIds)
   }
 
   ctx.effect(() => ctx.webServer.register({
@@ -844,29 +1148,110 @@ export function apply(ctx, rawConfig) {
     handler: route((body) => {
       if (!isSessionId(body.sessionId)) throw new KbError('BAD_SESSION', 'Некорректный идентификатор сессии.', 400)
       const currentIndex = ensureIndex()
-      const requested = typeof body.selection === 'string' ? body.selection : ''
-      if (requested !== 'all' && requested !== 'off' && !currentIndex.sources.some(source => source.id === requested)) {
-        throw new KbError('BAD_SOURCE', 'Такой источник не найден.', 400)
+      if (body.selection === 'all') {
+        throw new KbError('ALL_REMOVED', 'Выбор «Все источники» больше не поддерживается: отметьте нужные базы по отдельности.', 400)
+      }
+      const requested = []
+      if (body.selection === 'off') {
+        // Legacy clients may still send the old "off" value; it means an empty list.
+      } else if (Array.isArray(body.selection)) {
+        for (const item of body.selection) {
+          if (typeof item !== 'string' || item.trim() === '') {
+            throw new KbError('BAD_SOURCE', 'Идентификатор источника должен быть непустой строкой.', 400)
+          }
+          const id = item.trim()
+          if (!currentIndex.sources.some(source => source.id === id)) {
+            throw new KbError('BAD_SOURCE', `Источник «${id}» не найден.`, 400)
+          }
+          if (!requested.includes(id)) requested.push(id)
+        }
+      } else {
+        throw new KbError('BAD_SELECTION', 'Ожидался массив идентификаторов выбранных источников.', 400)
       }
       selections.set(body.sessionId, requested)
-      saveSelections(config.stateFile, selections)
+      saveState(config.stateFile, selections, globalModel)
       return describeState(body.sessionId)
     }),
   }), 'obsidian-kb: select route')
 
-  const guidance = [
-    'У тебя есть доступ к личной базе знаний Obsidian через инструменты kb_search и kb_read.',
-    'Перед ответом на вопрос, который может быть освещён в базе, вызови kb_search. Поиск всегда идёт только по источнику, выбранному пользователем в выборе источника в нижней строке композера; не обходи и не меняй этот выбор.',
-    'Если kb_search вернул status "ok" с найденными заметками, открой нужную заметку через kb_read, прежде чем опираться на детали. В итоговом ответе для каждого факта из базы назови источник и заметку, например: «Из базы знаний (CSharp and .NET — «Массивы»): …».',
-    'Никогда не выдавай догадку за информацию из базы знаний.',
-    'Поиск лексический (по словам, а не по смыслу). Если kb_search вернул status "empty", сначала попробуй синонимы или более короткий запрос. Если совпадений так и нет, скажи, что по этому запросу в базе знаний ничего не нашлось, и только затем можешь ответить из общих знаний, явно пометив это как ответ не из базы.',
-    'Если status "disabled", база знаний отключена для этой сессии (выключена в выборе источника или источник не выбран): не используй эти инструменты и не утверждай, что ответ опирается на базу.',
-    'Карточки и бейдж в интерфейсе показывают только факт поиска или чтения заметки. Ссылайся в тексте ответа лишь на те заметки, которые действительно использовал.',
+  /** @returns {Promise<any>} current global override plus the live model catalog. */
+  const describeModelState = async () => {
+    const catalog = await loadModelCatalog(ctx)
+    let selection = globalModel
+    let warning = ''
+    if (selection !== null && !catalogHasRoute(catalog, selection)) {
+      warning = `Сохранённая модель ${selection.provider}/${selection.model} больше не найдена в каталоге; используется модель основной сессии.`
+      selection = null
+    }
+    return {
+      ok: true,
+      selection,
+      inherited: selection === null,
+      storedSelection: globalModel,
+      warning,
+      providers: catalog.providers,
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: MODEL_PATH,
+    auth: 'anonymous',
+    handler: route(() => describeModelState()),
+  }), 'obsidian-kb: model route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: MODEL_SELECT_PATH,
+    auth: 'anonymous',
+    handler: route(async (body) => {
+      if (!Object.prototype.hasOwnProperty.call(body, 'selection')) {
+        throw new KbError('BAD_MODEL', 'Передайте selection: { provider, model } или null, чтобы наследовать модель сессии.', 400)
+      }
+      let selection = null
+      if (body.selection !== null) {
+        selection = modelRouteOrNull(body.selection)
+        if (selection === null) {
+          throw new KbError('BAD_MODEL', 'Модель должна содержать непустые provider и model.', 400)
+        }
+        const catalog = await loadModelCatalog(ctx)
+        if (!catalogHasRoute(catalog, selection)) {
+          throw new KbError('BAD_MODEL', `Модель ${selection.provider}/${selection.model} не найдена в каталоге DSH.`, 400)
+        }
+      }
+      globalModel = selection
+      saveState(config.stateFile, selections, globalModel)
+      return describeModelState()
+    }),
+  }), 'obsidian-kb: model select route')
+
+  /** @returns {Promise<{selection: {provider:string, model:string} | null, warning: string}>} */
+  const resolveLibrarianModel = async () => {
+    if (globalModel === null) return { selection: null, warning: '' }
+    try {
+      const catalog = await loadModelCatalog(ctx)
+      if (catalogHasRoute(catalog, globalModel)) return { selection: globalModel, warning: '' }
+      return {
+        selection: null,
+        warning: `Модель ${globalModel.provider}/${globalModel.model} больше не найдена в каталоге; использована модель основной сессии.`,
+      }
+    } catch {
+      // The spawn provider validates the exact route itself; a catalog hiccup
+      // must not silently discard an explicitly selected model.
+      return { selection: globalModel, warning: '' }
+    }
+  }
+
+  const searchGuidance = [
+    'Ты — KB-субагент. Ищи только в отмеченных пользователем базах знаний через kb_search и kb_read.',
+    'Сначала выполни kb_search по ключевым словам; при необходимости прочитай подходящие заметки через kb_read.',
+    'Не выдумывай факты и не используй общие знания вместо содержимого баз.',
+    'В финальном ответе укажи источник, название заметки и короткую подтверждающую цитату.',
   ].join('\n')
 
   const searchTool = {
     name: 'kb_search',
-    description: 'Search the notes of the user\'s Obsidian knowledge base. The active source (all sources, one source chosen by the user, or disabled) is set in the knowledge-base source picker in the composer tool row; the tool always honours that choice. Returns the best matching notes with source, title, path, a short snippet and its line number. Use kb_read to read a note that looks relevant.',
+    description: 'Search notes in the Obsidian bases selected for this knowledge-base subagent. Returns the best matching notes with source, title, path, a short snippet and its line number. Use kb_read to read a note that looks relevant.',
     parameters: {
       type: 'object',
       properties: {
@@ -881,13 +1266,13 @@ export function apply(ctx, rawConfig) {
       render: (_args, value) => [{ type: 'text', text: renderSearch(value) }],
       presentationMeta: (_args, value) => presentationMeta(value),
     },
-    guidance: { section: 'obsidian-knowledge-base', order: 'TOOL_WEB_SEARCH', text: guidance },
-    execute: async (args, exec) => runSearch(args, String(exec?.agent?.id ?? '')),
+    guidance: { section: 'obsidian-kb-subagent', order: 'TOOL_WEB_SEARCH', text: searchGuidance },
+    execute: async (args, exec) => runSearch(args, directScope(String(exec?.agent?.id ?? ''))),
   }
 
   const readTool = {
     name: 'kb_read',
-    description: 'Read one note from the user\'s Obsidian knowledge base by the path returned from kb_search. Returns numbered lines and honours the source chosen by the user in the knowledge-base picker; a note from a different source is refused.',
+    description: 'Read one note from the Obsidian bases selected for this knowledge-base subagent by the path returned from kb_search. Returns numbered lines; a note from a different base is refused.',
     parameters: {
       type: 'object',
       properties: {
@@ -903,9 +1288,234 @@ export function apply(ctx, rawConfig) {
       render: (_args, value) => [{ type: 'text', text: renderRead(value) }],
       presentationMeta: (_args, value) => presentationMeta(value),
     },
-    execute: async (args, exec) => runRead(args, String(exec?.agent?.id ?? '')),
+    execute: async (args, exec) => runRead(args, directScope(String(exec?.agent?.id ?? ''))),
   }
 
-  ctx.effect(() => ctx.tools.register(searchTool), 'obsidian-kb: kb_search')
-  ctx.effect(() => ctx.tools.register(readTool), 'obsidian-kb: kb_read')
+  /**
+   * Install the direct tools only inside our reserved child scope. The child's
+   * inherited tools (including kb_ask) are masked, so it can do nothing except
+   * search and read the bases snapped for this one question.
+   * @param {any} payload - agent/created payload.
+   */
+  const onAgentCreated = (payload) => {
+    const agent = payload !== null && typeof payload === 'object' ? payload.agent : undefined
+    const id = String(agent?.id ?? '')
+    if (!reservedChildren.has(id)) return
+    const tools = agent?.ctx?.tools
+    if (tools === null || tools === undefined || typeof tools.register !== 'function' || typeof tools.restrict !== 'function') {
+      reservedChildren.delete(id)
+      throw new Error('obsidian-kb: the KB subagent scope has no tool service')
+    }
+    const disposers = []
+    try {
+      // allow+deny the one inherited tool hides all inherited tools; the
+      // subagent's own kb_search/kb_read registrations remain visible.
+      disposers.push(tools.restrict({ allow: ['kb_ask'], deny: ['kb_ask'] }))
+      disposers.push(tools.register(searchTool))
+      disposers.push(tools.register(readTool))
+    } catch (error) {
+      for (const dispose of disposers.reverse()) {
+        try { dispose() } catch { /* already gone */ }
+      }
+      reservedChildren.delete(id)
+      throw error
+    }
+    childDisposers.set(id, () => {
+      for (const dispose of disposers.reverse()) {
+        try { dispose() } catch { /* already gone */ }
+      }
+    })
+  }
+
+  if (typeof ctx.on === 'function') {
+    ctx.effect(() => ctx.on('agent/created', onAgentCreated), 'obsidian-kb: subagent tool scope')
+  }
+
+  ctx.effect(() => () => {
+    for (const dispose of childDisposers.values()) {
+      try { dispose() } catch { /* the agent scope may already be disposed */ }
+    }
+    childDisposers.clear()
+    childScopes.clear()
+    reservedChildren.clear()
+  }, 'obsidian-kb: subagent cleanup')
+
+  const buildLibrarianPrompt = (question, sources) => [
+    'Ты — KB-субагент плагина Obsidian. Ответь на вопрос основной сессии, используя только выбранные пользователем базы знаний.',
+    '',
+    'Разрешённые базы (снимок выбора пользователя на момент этого вопроса):',
+    ...sources.map(source => `- ${source.label} (${source.id}); заметок: ${source.count}`),
+    '',
+    'Правила:',
+    '- Используй только инструменты kb_search и kb_read. Других инструментов у тебя нет.',
+    '- Сначала выполни kb_search по ключевым словам. Поиск лексический: при необходимости пробуй синонимы и более короткие запросы.',
+    '- Если поиск нашёл подходящие заметки, прочитай нужные места через kb_read, прежде чем опираться на детали.',
+    '- Не выдумывай факты и не дополняй ответ общими знаниями. Если материала нет, честно скажи об этом.',
+    '- Не пересказывай заметки целиком: возьми только то, что нужно для ответа на вопрос.',
+    '',
+    'Вопрос основной сессии:',
+    question,
+    '',
+    'Формат финального ответа: ровно один JSON-объект без пояснений, без Markdown-обёртки и без текста до или после него:',
+    '{"status":"found|empty","answer":"краткий ответ на языке вопроса","citations":[{"source":"название базы","note":"название заметки","path":"точный путь из kb_search","quote":"короткая дословная цитата"}]}',
+    '',
+    'Требования к ответу: answer — не длиннее 4000 символов; citations — не более 6 штук; quote — не длиннее 300 символов. При status "empty" верни пустой массив citations.',
+  ].join('\n')
+
+  const askGuidance = [
+    'У тебя есть доступ к личной базе знаний Obsidian через инструмент kb_ask.',
+    'Перед ответом на вопрос, который может быть освещён в базе, вызови kb_ask с одним конкретным вопросом. Инструмент сам запускает отдельного KB-субагента только по базам, отмеченным пользователем в поповере по иконке книги в нижней строке композера; не обходи и не меняй этот выбор.',
+    'kb_ask возвращает только краткий ответ субагента с цитатами и источниками; полные заметки остаются в контексте субагента. Не пытайся читать заметки напрямую.',
+    'Опирайся на answer и citations из результата. В итоговом ответе для каждого факта из базы назови источник и заметку, например: «Из базы знаний (CSharp and .NET — «Массивы»): …».',
+    'Никогда не выдавай догадку за информацию из базы знаний.',
+    'Если kb_ask вернул status "empty", сначала попробуй переформулировать вопрос или вызвать kb_ask ещё раз с синонимами. Если совпадений так и нет, скажи, что по этому запросу в базе знаний ничего не нашлось, и только затем можешь ответить из общих знаний, явно пометив это как ответ не из базы.',
+    'Если status "disabled", база знаний отключена для этой сессии (не отмечено ни одной базы): не используй базу знаний и не утверждай, что ответ опирается на неё.',
+    'Карточки и бейдж в интерфейсе показывают только факт обращения к базе. Ссылайся в тексте ответа лишь на те заметки, которые действительно указаны в citations.',
+  ].join('\n')
+
+  /**
+   * Ask one focused question through a fresh, restricted KB subagent.
+   * @param {any} rawArgs - tool arguments.
+   * @param {any} exec - tool execution context.
+   * @returns {Promise<object>} ask value.
+   */
+  const runAsk = async (rawArgs, exec) => {
+    const args = rawArgs !== null && typeof rawArgs === 'object' ? rawArgs : {}
+    const question = typeof args.question === 'string' ? args.question.trim() : ''
+    if (question === '' || question.length > MAX_QUESTION_LENGTH) return askValue('invalid-question', question)
+    const currentIndex = ensureIndex()
+    if (!currentIndex.ok) return askValue('unavailable', question, { message: currentIndex.error })
+    const sessionId = String(exec?.agent?.id ?? '')
+    const parent = exec?.agent
+    if (sessionId === '' || parent === undefined || parent === null) {
+      return askValue('unavailable', question, { message: 'Не удалось определить основную сессию для запуска KB-субагента.' })
+    }
+    const ids = selectionIds(currentIndex, selections.get(sessionId))
+    if (ids.length === 0) return askValue('disabled', question)
+    const scope = scopeFromIds(currentIndex, ids)
+    if (scope.missing.length > 0) return askValue('unavailable', question, { message: missingScopeMessage(scope) })
+    if (scope.sources.length === 0) {
+      return askValue('unavailable', question, { message: 'В выбранных базах не найдено ни одной заметки Markdown.' })
+    }
+    const subagents = service(ctx, 'subagents')
+    if (subagents === null || subagents === undefined || typeof subagents.startActivation !== 'function') {
+      return askValue('unavailable', question, { message: 'Сервис субагентов недоступен в этой сборке DSH.' })
+    }
+    let provider
+    try {
+      provider = typeof subagents.getProvider === 'function' ? subagents.getProvider(KB_SUBAGENT_PROVIDER) : undefined
+    } catch {
+      provider = undefined
+    }
+    if (provider === undefined || provider === null) {
+      return askValue('unavailable', question, { message: 'Провайдер субагентов spawn недоступен в этой сборке DSH.' })
+    }
+
+    const model = await resolveLibrarianModel()
+    const childId = randomUUID()
+    childScopes.set(childId, { sourceIds: ids.slice(), parentSessionId: sessionId })
+    reservedChildren.add(childId)
+    const signal = exec !== null && exec !== undefined && exec.signal !== null && exec.signal !== undefined
+      && typeof exec.signal.aborted === 'boolean'
+      ? exec.signal
+      : new AbortController().signal
+    let activation
+    try {
+      activation = await subagents.startActivation({
+        provider: KB_SUBAGENT_PROVIDER,
+        label: KB_SUBAGENT_LABEL,
+        prompt: [{ type: 'text', text: buildLibrarianPrompt(question, scope.sources) }],
+        parent,
+        childId,
+        signal,
+        delivery: 'caller',
+        ...(model.selection === null ? {} : { agentOptions: { provider: model.selection.provider, model: model.selection.model } }),
+      })
+      const result = await activation.result
+      if (result === null || typeof result !== 'object' || result.stopReason !== 'completed') {
+        const detail = result !== null && typeof result === 'object' && typeof result.diagnostic === 'string' && result.diagnostic !== ''
+          ? result.diagnostic
+          : `субагент завершился со статусом ${String(result?.stopReason ?? 'unknown')}`
+        return askValue('error', question, { message: detail, warning: model.warning })
+      }
+      const answerText = (Array.isArray(result.output) ? result.output : [])
+        .filter(block => block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string')
+        .map(block => block.text)
+        .join('\n')
+        .trim()
+      const reply = parseLibrarianReply(answerText)
+      const warnings = []
+      if (model.warning !== '') warnings.push(model.warning)
+      if (reply.structured === false && answerText !== '') {
+        warnings.push('Субагент вернул ответ без структурированных цитат.')
+      }
+      const citations = []
+      let droppedCitations = 0
+      for (const citation of reply.citations) {
+        const doc = currentIndex.byKey.get(citation.path.replace(/\\/g, '/').toLowerCase())
+        if (doc === undefined || !scope.ids.has(doc.sourceId)) {
+          droppedCitations += 1
+          continue
+        }
+        citations.push({ source: doc.source, note: doc.title, path: doc.relPath, quote: citation.quote })
+        if (citations.length >= MAX_CITATIONS) break
+      }
+      if (droppedCitations > 0) {
+        warnings.push(`Отброшено цитат вне выбранных баз или вне индекса: ${droppedCitations}.`)
+      }
+      if (reply.status === 'ok' && citations.length === 0) {
+        warnings.push('Субагент не привёл подтверждённых цитат из выбранных баз.')
+      }
+      if (reply.truncated) warnings.push('Ответ обрезан до лимита плагина.')
+      if (reply.status === 'empty') {
+        return askValue('empty', question, {
+          answer: reply.answer, sources: scope.labels, warning: warnings.join(' '),
+        })
+      }
+      return askValue('ok', question, {
+        answer: reply.answer, citations, sources: scope.labels,
+        warning: warnings.join(' '), truncated: reply.truncated,
+      })
+    } catch (error) {
+      const message = signal.aborted
+        ? 'Запрос к KB-субагенту отменён.'
+        : error !== null && typeof error === 'object' && typeof error.message === 'string' && error.message !== ''
+          ? error.message
+          : 'неизвестная ошибка'
+      return askValue('error', question, { message, warning: model.warning })
+    } finally {
+      reservedChildren.delete(childId)
+      childScopes.delete(childId)
+      const disposeChild = childDisposers.get(childId)
+      childDisposers.delete(childId)
+      if (disposeChild !== undefined) {
+        try { disposeChild() } catch { /* the agent scope may already be disposed */ }
+      }
+      if (activation !== undefined && activation !== null && typeof activation.dispose === 'function') {
+        try { await activation.dispose() } catch { /* the activation may already be gone */ }
+      }
+    }
+  }
+
+  const askTool = {
+    name: 'kb_ask',
+    description: 'Ask a focused question about the user\'s Obsidian knowledge bases. The plugin starts a fresh knowledge-base subagent that searches and reads only the bases selected by the user for this Session, then returns a concise answer with citations. Full notes stay in the subagent context. Use this tool instead of trying to read notes directly.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'One focused question in Russian or English; keywords and identifiers work best. The subagent searches only the user-selected bases.' },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: ASK_OUTPUT,
+      render: (_args, value) => [{ type: 'text', text: renderAsk(value) }],
+      presentationMeta: (_args, value) => presentationMeta(value),
+    },
+    guidance: { section: 'obsidian-knowledge-base', order: 'TOOL_WEB_SEARCH', text: askGuidance },
+    execute: async (args, exec) => runAsk(args, exec),
+  }
+
+  ctx.effect(() => ctx.tools.register(askTool), 'obsidian-kb: kb_ask')
 }

@@ -24,11 +24,11 @@ window.__ModuleLoader__.load({
     const NS = 'obsidianKb'
     const API_BASE = '/api/dsh-obsidian-kb'
     const CACHE_PREFIX = 'dsh-obsidian-kb:selection:'
+    const MODEL_PANEL_ID = '@local/dsh-obsidian-kb/model'
 
     const en = {
       kbTitle: 'Knowledge base',
       sourceLabel: 'Knowledge base source',
-      allSources: 'All sources · {count}',
       sourceOption: '{label} · {count}',
       offOption: 'Do not use the knowledge base',
       loading: 'Loading knowledge base…',
@@ -36,11 +36,9 @@ window.__ModuleLoader__.load({
       retry: 'Retry',
       unavailable: 'Knowledge base is unavailable: {message}',
       noSources: 'No Markdown notes found',
-      activeHint: 'used for answers',
       offHint: 'answers do not use the knowledge base',
-      tooltipAll: 'Knowledge base: all sources · {count}. Click to change.',
       tooltipSource: 'Knowledge base: {label} · {count}. Click to change.',
-      tooltipOff: 'Knowledge base: off. Click to choose a source.',
+      tooltipOff: 'Knowledge base: off. Click to select bases.',
       tooltipLoading: 'Knowledge base · loading…',
       tooltipError: 'Knowledge base · error: {message}',
       tooltipUnavailable: 'Knowledge base · {message}',
@@ -63,13 +61,12 @@ window.__ModuleLoader__.load({
       queryLabel: 'Query: {query}',
       hitsCount: 'Top matches: {count}',
       emptyHint: 'No notes in the selected sources matched this query. Matching is by words, not meaning: try synonyms or a shorter query. Only after that conclude the knowledge base has no material.',
-      disabledHint: 'Turn the knowledge base on in the source picker in the composer tool row.',
+      disabledHint: 'Select at least one base in the source popover in the composer tool row.',
       invalidQueryHint: 'The query contains only common words or no meaningful terms. Add a keyword that describes the topic.',
       readWindow: 'Lines {from}–{to} of {total}',
       notSelectedDetail: 'The picker selects another source; search again inside it.',
       saving: 'Saving…',
       missingSourceOption: 'Source unavailable: {id}',
-      missingSourceHint: 'the selected source is no longer in the vault — choose another',
       turnRead: 'Knowledge base note read: {sources}',
       turnFound: 'Knowledge base search found: {sources}',
       turnEmpty: 'Knowledge base: no matches for this query',
@@ -80,12 +77,39 @@ window.__ModuleLoader__.load({
       unknownError: 'Unknown error',
       errorText: 'The knowledge base tool failed: {message}',
       rawPreview: 'Result text',
+      tooltipSelected: 'Knowledge base: {labels}. Click to change.',
+      activeHintCount: 'Selected bases: {count}. They are used by the KB subagent.',
+      missingSourcesHint: 'Some selected bases are no longer in the vault: {ids}. Select the bases again.',
+      modelPanel: 'Knowledge base',
+      modelTitle: 'Model for the knowledge-base subagent',
+      modelIntro: 'Every kb_ask call starts a fresh knowledge-base subagent with this model. The main session model does not change.',
+      modelScopeNote: 'The choice applies to all sessions and is stored as a plugin setting.',
+      modelSelectLabel: 'Subagent model',
+      modelLoading: 'Loading models…',
+      modelLoadFailed: 'Could not load models: {message}',
+      modelSaving: 'Saving…',
+      modelSavedOverride: 'Selected: {model}',
+      modelSavedInherited: 'The KB subagent inherits the main session model.',
+      modelNoModels: 'No models are available in the live DSH catalog.',
+      modelUnavailableProvider: 'Unavailable',
+      inheritOption: 'Same as the main session',
+      modelHint: 'The selected model is used by every KB subagent. Reasoning effort follows the selected model default.',
+      modelSaveFailed: 'Could not save the model: {message}',
+      badgeAsk: 'Knowledge base answer',
+      badgeAskEmpty: 'No material in the knowledge base for this question',
+      badgeInvalidQuestion: 'Empty knowledge-base question',
+      askPreparing: 'Knowledge-base subagent is researching…',
+      askCitations: 'Sources and citations: {count}',
+      askNoCitations: 'The subagent returned no verified citations.',
+      askWarning: 'Note: {text}',
+      askEmptyFallback: 'No material was found in the selected bases. Do not present general knowledge as the contents of the knowledge base.',
+      invalidQuestionHint: 'Ask one specific question with keywords.',
+      turnAskFound: 'Knowledge-base subagent answered: {sources}',
     }
 
     const ru = {
       kbTitle: 'База знаний',
       sourceLabel: 'Источник базы знаний',
-      allSources: 'Все источники · {count}',
       sourceOption: '{label} · {count}',
       offOption: 'Не использовать базу знаний',
       loading: 'Загружаю базу знаний…',
@@ -93,11 +117,9 @@ window.__ModuleLoader__.load({
       retry: 'Повторить',
       unavailable: 'База знаний недоступна: {message}',
       noSources: 'Заметки Markdown не найдены',
-      activeHint: 'участвует в ответах',
       offHint: 'ответы без базы знаний',
-      tooltipAll: 'База знаний: все источники · {count}. Нажмите, чтобы изменить.',
       tooltipSource: 'База знаний: {label} · {count}. Нажмите, чтобы изменить.',
-      tooltipOff: 'База знаний выключена. Нажмите, чтобы выбрать источник.',
+      tooltipOff: 'База знаний выключена. Нажмите, чтобы выбрать базы.',
       tooltipLoading: 'База знаний · загружаю…',
       tooltipError: 'База знаний · ошибка: {message}',
       tooltipUnavailable: 'База знаний · {message}',
@@ -120,13 +142,12 @@ window.__ModuleLoader__.load({
       queryLabel: 'Запрос: {query}',
       hitsCount: 'Лучших совпадений: {count}',
       emptyHint: 'В выбранных источниках нет заметок, совпадающих с запросом. Поиск идёт по словам, а не по смыслу: попробуйте синонимы или более короткий запрос. Только после этого делайте вывод, что материала в базе нет.',
-      disabledHint: 'Включите базу знаний в выборе источника в нижней строке композера.',
+      disabledHint: 'Отметьте хотя бы одну базу в поповере по иконке книги в нижней строке композера.',
       invalidQueryHint: 'В запросе только служебные слова или нет содержательных слов. Добавьте ключевое слово, описывающее тему.',
       readWindow: 'Строки {from}–{to} из {total}',
       notSelectedDetail: 'В переключателе выбран другой источник — выполните поиск внутри него.',
       saving: 'Сохраняю…',
       missingSourceOption: 'Источник недоступен: {id}',
-      missingSourceHint: 'выбранный источник больше не найден — выберите другой',
       turnRead: 'Прочитана заметка из базы знаний: {sources}',
       turnFound: 'Поиск по базе знаний нашёл материалы: {sources}',
       turnEmpty: 'База знаний: по этому запросу совпадений нет',
@@ -137,12 +158,39 @@ window.__ModuleLoader__.load({
       unknownError: 'Неизвестная ошибка',
       errorText: 'Ошибка инструмента базы знаний: {message}',
       rawPreview: 'Текст результата',
+      tooltipSelected: 'База знаний: {labels}. Нажмите, чтобы изменить.',
+      activeHintCount: 'Выбрано баз: {count}. Они используются KB-субагентом.',
+      missingSourcesHint: 'Часть выбранных баз больше не найдена: {ids}. Отметьте базы заново.',
+      modelPanel: 'База знаний',
+      modelTitle: 'Модель KB-субагента',
+      modelIntro: 'Каждый вызов kb_ask запускает нового KB-субагента с этой моделью. Модель основной сессии не меняется.',
+      modelScopeNote: 'Выбор действует для всех сессий и хранится как настройка плагина.',
+      modelSelectLabel: 'Модель субагента',
+      modelLoading: 'Загружаю модели…',
+      modelLoadFailed: 'Не удалось загрузить модели: {message}',
+      modelSaving: 'Сохраняю…',
+      modelSavedOverride: 'Выбрано: {model}',
+      modelSavedInherited: 'KB-субагент наследует модель основной сессии.',
+      modelNoModels: 'В живом каталоге DSH нет доступных моделей.',
+      modelUnavailableProvider: 'Недоступен',
+      inheritOption: 'Как в основной сессии',
+      modelHint: 'Выбранная модель используется всеми KB-субагентами. Уровень рассуждений берётся по умолчанию для выбранной модели.',
+      modelSaveFailed: 'Не удалось сохранить модель: {message}',
+      badgeAsk: 'Ответ из базы знаний',
+      badgeAskEmpty: 'В базе знаний нет материала по этому вопросу',
+      badgeInvalidQuestion: 'Пустой вопрос к базе знаний',
+      askPreparing: 'KB-субагент ищет ответ…',
+      askCitations: 'Источники и цитаты: {count}',
+      askNoCitations: 'Субагент не привёл подтверждённых цитат.',
+      askWarning: 'Примечание: {text}',
+      askEmptyFallback: 'В выбранных базах материала не нашлось. Не выдавайте общие знания за содержимое базы знаний.',
+      invalidQuestionHint: 'Задайте один конкретный вопрос с ключевыми словами.',
+      turnAskFound: 'KB-субагент ответил: {sources}',
     }
 
     const zh = {
       kbTitle: '知识库',
       sourceLabel: '知识库来源',
-      allSources: '所有来源 · {count}',
       sourceOption: '{label} · {count}',
       offOption: '不使用知识库',
       loading: '正在加载知识库…',
@@ -150,11 +198,9 @@ window.__ModuleLoader__.load({
       retry: '重试',
       unavailable: '知识库不可用：{message}',
       noSources: '未找到 Markdown 笔记',
-      activeHint: '用于回答',
       offHint: '回答不使用知识库',
-      tooltipAll: '知识库：所有来源 · {count}。点击更改。',
       tooltipSource: '知识库：{label} · {count}。点击更改。',
-      tooltipOff: '知识库已关闭。点击选择来源。',
+      tooltipOff: '知识库已关闭。点击选择知识库。',
       tooltipLoading: '知识库 · 正在加载…',
       tooltipError: '知识库 · 错误：{message}',
       tooltipUnavailable: '知识库 · {message}',
@@ -177,13 +223,12 @@ window.__ModuleLoader__.load({
       queryLabel: '查询：{query}',
       hitsCount: '最佳匹配：{count}',
       emptyHint: '所选来源中没有与此查询匹配的笔记。搜索按词匹配而非语义：请尝试同义词或更短的查询，仍无结果时再判断知识库中没有相关材料。',
-      disabledHint: '请在输入框下方工具栏的来源选择器中启用知识库。',
+      disabledHint: '请在输入框下方工具栏的书本图标中选择至少一个知识库。',
       invalidQueryHint: '查询只包含常见词或没有有意义的词，请加上描述主题的关键词。',
       readWindow: '第 {from}–{to} 行，共 {total} 行',
       notSelectedDetail: '选择器选中了其他来源，请在其中重新搜索。',
       saving: '正在保存…',
       missingSourceOption: '来源不可用：{id}',
-      missingSourceHint: '所选来源已不存在，请重新选择',
       turnRead: '已读取知识库笔记：{sources}',
       turnFound: '知识库搜索找到：{sources}',
       turnEmpty: '知识库：此查询没有匹配结果',
@@ -194,6 +239,34 @@ window.__ModuleLoader__.load({
       unknownError: '未知错误',
       errorText: '知识库工具出错：{message}',
       rawPreview: '结果文本',
+      tooltipSelected: '知识库：{labels}。点击更改。',
+      activeHintCount: '已选择 {count} 个知识库，供知识库子代理使用。',
+      missingSourcesHint: '部分已选知识库已不存在：{ids}。请重新选择。',
+      modelPanel: '知识库',
+      modelTitle: '知识库子代理模型',
+      modelIntro: '每次 kb_ask 调用都会用这个模型启动新的知识库子代理；主会话模型不会改变。',
+      modelScopeNote: '该选择对所有会话生效，并保存为插件设置。',
+      modelSelectLabel: '子代理模型',
+      modelLoading: '正在加载模型…',
+      modelLoadFailed: '无法加载模型：{message}',
+      modelSaving: '正在保存…',
+      modelSavedOverride: '已选择：{model}',
+      modelSavedInherited: '知识库子代理继承主会话模型。',
+      modelNoModels: '当前 DSH 模型目录中没有可用模型。',
+      modelUnavailableProvider: '不可用',
+      inheritOption: '与主会话相同',
+      modelHint: '所选模型用于所有知识库子代理。推理强度使用所选模型的默认值。',
+      modelSaveFailed: '无法保存模型：{message}',
+      badgeAsk: '知识库回答',
+      badgeAskEmpty: '知识库中没有该问题的材料',
+      badgeInvalidQuestion: '知识库问题为空',
+      askPreparing: '知识库子代理正在查找…',
+      askCitations: '来源与引文：{count}',
+      askNoCitations: '子代理未提供可验证的引文。',
+      askWarning: '注意：{text}',
+      askEmptyFallback: '在所选知识库中没有找到材料。不要把通用知识当作知识库内容。',
+      invalidQuestionHint: '请提出一个带关键词的具体问题。',
+      turnAskFound: '知识库子代理已回答：{sources}',
     }
 
     const STYLES = `
@@ -252,12 +325,29 @@ window.__ModuleLoader__.load({
 .dsh-okb-snippet{font-size:12px;color:var(--dsw-alias-label-secondary);margin-top:2px;overflow-wrap:anywhere}
 .dsh-okb-notetitle{font-weight:600;font-size:13px;overflow-wrap:anywhere}
 .dsh-okb-turn{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;padding:2px 0;font-size:12px;line-height:1.4;color:var(--dsw-alias-label-secondary)}
-.dsh-okb-turn[data-state="used"],.dsh-okb-turn[data-state="found"]{color:var(--dsw-alias-label-primary)}
+.dsh-okb-turn[data-state="used"],.dsh-okb-turn[data-state="found"],.dsh-okb-turn[data-state="answered"]{color:var(--dsw-alias-label-primary)}
 .dsh-okb-turn-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary);flex:none}
-.dsh-okb-turn[data-state="used"] .dsh-okb-turn-dot,.dsh-okb-turn[data-state="found"] .dsh-okb-turn-dot{background:var(--dsw-alias-state-success-primary)}
+.dsh-okb-turn[data-state="used"] .dsh-okb-turn-dot,.dsh-okb-turn[data-state="found"] .dsh-okb-turn-dot,.dsh-okb-turn[data-state="answered"] .dsh-okb-turn-dot{background:var(--dsw-alias-state-success-primary)}
 .dsh-okb-turn[data-state="empty"] .dsh-okb-turn-dot{background:var(--dsw-alias-state-warn-primary)}
 .dsh-okb-turn[data-state="error"] .dsh-okb-turn-dot{background:var(--dsw-alias-state-error-primary)}
 .dsh-okb-turn-titles{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dsh-okb-answer{font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere}
+.dsh-okb-warning{font-size:11px;line-height:16px;color:var(--dsw-alias-state-warn-primary);overflow-wrap:anywhere}
+.dsh-okb-page{display:flex;flex-direction:column;gap:14px;box-sizing:border-box;width:100%;max-width:760px;margin:0 auto;padding:24px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,inherit);font-size:14px;line-height:1.5}
+.dsh-okb-page-title{margin:0;font-size:20px;font-weight:600;line-height:1.3}
+.dsh-okb-page-note{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dsh-okb-page-card{display:flex;flex-direction:column;gap:10px;box-sizing:border-box;padding:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.dsh-okb-page-field{display:flex;flex-direction:column;gap:6px;max-width:520px;min-width:0}
+.dsh-okb-page-field-label{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.dsh-okb-page-select{box-sizing:border-box;width:100%;min-width:0;padding:7px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}
+.dsh-okb-page-status{font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.dsh-okb-page-status[role="alert"]{color:var(--dsw-alias-state-error-primary)}
+.dsh-okb-page-warning{font-size:12px;line-height:1.45;color:var(--dsw-alias-state-warn-primary);overflow-wrap:anywhere}
+.dsh-okb-page-actions{display:flex;gap:8px;flex-wrap:wrap}
+.dsh-okb-page-button{padding:4px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer}
+.dsh-okb-page-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dsh-okb-page-button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dsh-okb-page-button:disabled{opacity:.6;cursor:default}
 `
 
     /** @param {{size?: number}} props @returns {any} original book glyph. */
@@ -331,6 +421,55 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Keep only known source ids from a list, preserving order.
+     * @param {unknown} value - candidate list.
+     * @param {any[]} sources - live sources.
+     * @returns {string[]}
+     */
+    function knownSelection(value, sources) {
+      if (!Array.isArray(value)) return []
+      const known = new Set(sources.map(source => source.id))
+      const result = []
+      for (const item of value) {
+        if (typeof item !== 'string' || !known.has(item) || result.includes(item)) continue
+        result.push(item)
+      }
+      return result
+    }
+
+    /**
+     * Read the per-Session cache. Version 1 stored 'all'/'off'/a single id;
+     * version 2 stores a JSON array of ids.
+     * @param {string | null} raw - cached value.
+     * @param {any[]} sources - live sources.
+     * @returns {string[] | null} valid selection, or null when the cache is unusable.
+     */
+    function parseCachedSelection(raw, sources) {
+      if (raw === null || raw === undefined || raw === '') return null
+      if (raw === 'off') return []
+      if (raw === 'all') return sources.map(source => source.id)
+      try {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) return knownSelection(parsed, sources)
+      } catch {
+        // Fall through to the legacy single-id form.
+      }
+      return sources.some(source => source.id === raw) ? [raw] : null
+    }
+
+    /** @param {string[]} left @param {string[]} right @returns {boolean} */
+    function sameSelection(left, right) {
+      if (left.length !== right.length) return false
+      const set = new Set(right)
+      return left.every(id => set.has(id))
+    }
+
+    /** @param {string[]} ids @returns {string} cache value */
+    function cacheSelection(ids) {
+      return JSON.stringify(ids)
+    }
+
     /* ---------------------------------------------------------------------- */
     /* Source picker in the composer tool row                                 */
     /* ---------------------------------------------------------------------- */
@@ -362,19 +501,20 @@ window.__ModuleLoader__.load({
           try {
             let data = await postJson('/state', { sessionId }, controller.signal)
             if (!cancelled && data.available && data.explicit !== true) {
-              const cached = readCache(cacheKey)
-              const valid = cached !== null && (cached === 'all' || cached === 'off'
-                || (Array.isArray(data.sources) && data.sources.some(source => source.id === cached)))
+              const sources = Array.isArray(data.sources) ? data.sources : []
+              const cached = parseCachedSelection(readCache(cacheKey), sources)
               // Host sessions without an explicit choice start off (so a
-              // delegated session cannot inherit "all"). The interactive
-              // picker turns its own visible default — cached choice or off —
-              // into an explicit selection as soon as it mounts. A new session
-              // deliberately starts without a knowledge base.
-              const desired = valid ? cached : 'off'
+              // delegated session cannot inherit the parent's bases). The
+              // interactive picker turns its own visible default — cached
+              // selection or an empty list — into an explicit selection as
+              // soon as it mounts. A new session starts without a base.
+              const desired = cached === null ? [] : cached
               data = await postJson('/select', { sessionId, selection: desired }, controller.signal)
             }
             if (cancelled) return
-            if (data.available) writeCache(cacheKey, data.selection)
+            if (data.available) {
+              writeCache(cacheKey, cacheSelection(knownSelection(data.selection, Array.isArray(data.sources) ? data.sources : [])))
+            }
             setView({ phase: 'ready', data, error: '' })
           } catch (error) {
             if (cancelled || (error && error.name === 'AbortError')) return
@@ -433,14 +573,21 @@ window.__ModuleLoader__.load({
       }, [open])
 
       const changeSource = useCallback(async (next) => {
+        const normalized = Array.isArray(next) ? Array.from(new Set(next)) : []
         setPending(true)
-        writeCache(cacheKey, next)
-        setView(previous => previous.data === null ? previous : { ...previous, data: { ...previous.data, selection: next } })
+        writeCache(cacheKey, cacheSelection(normalized))
+        setView(previous => previous.data === null ? previous : {
+          ...previous,
+          data: {
+            ...previous.data,
+            selection: normalized,
+            missing: normalized.filter(id => !(Array.isArray(previous.data.sources) ? previous.data.sources : []).some(source => source.id === id)),
+          },
+        })
         try {
-          const data = await postJson('/select', { sessionId, selection: next })
-          writeCache(cacheKey, data.selection)
+          const data = await postJson('/select', { sessionId, selection: normalized })
+          writeCache(cacheKey, cacheSelection(knownSelection(data.selection, Array.isArray(data.sources) ? data.sources : [])))
           setView({ phase: 'ready', data, error: '' })
-          if (data.available) setOpen(false)
         } catch (error) {
           setView({ phase: 'error', data: null, error: error && error.message ? String(error.message) : '' })
         } finally {
@@ -452,7 +599,6 @@ window.__ModuleLoader__.load({
       const tipId = `${safeId}-tip`
       const popoverId = `${safeId}-popover`
       const hintId = `${safeId}-hint`
-      const radioName = `${safeId}-radio`
       const loading = view.phase === 'loading'
       const failed = view.phase === 'error'
       let unavailable = false
@@ -460,6 +606,9 @@ window.__ModuleLoader__.load({
       let active = false
       let tooltip = t('tooltipLoading')
       let data = null
+      let selectedIds = []
+      let missingIds = []
+      let selectedSources = []
       if (failed) {
         tooltip = fmt(t, 'tooltipError', { message: view.error || t('unknownError') })
       } else if (!loading) {
@@ -469,20 +618,27 @@ window.__ModuleLoader__.load({
           const message = data.available ? t('noSources') : String(data.error || t('unknownError'))
           tooltip = fmt(t, 'tooltipUnavailable', { message })
         } else {
-          missing = data.selection !== 'all' && data.selection !== 'off'
-            && !data.sources.some(source => source.id === data.selection)
-          active = data.selection !== 'off' && !missing
+          selectedIds = knownSelection(data.selection, data.sources)
+          const allIds = Array.isArray(data.selection) ? data.selection : selectedIds
+          const knownIds = new Set(data.sources.map(source => source.id))
+          missingIds = Array.isArray(data.missing)
+            ? data.missing.filter(id => typeof id === 'string')
+            : allIds.filter(id => !knownIds.has(id))
+          missing = missingIds.length > 0
+          active = selectedIds.length > 0 && !missing
+          selectedSources = data.sources.filter(source => selectedIds.includes(source.id))
           if (missing) {
-            tooltip = fmt(t, 'tooltipMissing', { id: data.selection })
-          } else if (data.selection === 'off') {
+            tooltip = fmt(t, 'tooltipMissing', { id: missingIds.join(', ') })
+          } else if (selectedIds.length === 0) {
             tooltip = t('tooltipOff')
-          } else if (data.selection === 'all') {
-            tooltip = fmt(t, 'tooltipAll', { count: String(data.total ?? 0) })
-          } else {
-            const selected = data.sources.find(source => source.id === data.selection)
+          } else if (selectedIds.length === 1) {
             tooltip = fmt(t, 'tooltipSource', {
-              label: String(selected?.label ?? data.selection),
-              count: String(selected?.count ?? 0),
+              label: String(selectedSources[0]?.label ?? selectedIds[0]),
+              count: String(selectedSources[0]?.count ?? 0),
+            })
+          } else {
+            tooltip = fmt(t, 'tooltipSelected', {
+              labels: selectedSources.map(source => String(source.label)).join(', '),
             })
           }
         }
@@ -519,13 +675,6 @@ window.__ModuleLoader__.load({
             }, t('retry')))
         } else {
           const options = [
-            {
-              key: 'all',
-              value: 'all',
-              label: fmt(t, 'allSources', { count: String(data.total ?? 0) }),
-              selected: data.selection === 'all',
-              disabled: false,
-            },
             ...data.sources.map(source => ({
               key: `source:${source.id}`,
               value: source.id,
@@ -533,28 +682,31 @@ window.__ModuleLoader__.load({
                 label: String(source.label),
                 count: String(source.count ?? 0),
               }),
-              selected: data.selection === source.id,
+              selected: selectedIds.includes(source.id),
               disabled: false,
+              missing: false,
             })),
-            ...(missing ? [{
-              key: 'missing',
-              value: '__missing__',
-              label: fmt(t, 'missingSourceOption', { id: data.selection }),
+            ...missingIds.map(id => ({
+              key: `missing:${id}`,
+              value: id,
+              label: fmt(t, 'missingSourceOption', { id }),
               selected: true,
               disabled: true,
-            }] : []),
+              missing: true,
+            })),
             {
               key: 'off',
-              value: 'off',
+              value: '',
               label: t('offOption'),
-              selected: data.selection === 'off',
+              selected: selectedIds.length === 0 && !missing,
               disabled: false,
+              missing: false,
             },
           ]
           body = h(React.Fragment, null,
             h('div', {
               className: 'dsh-okb-options',
-              role: 'radiogroup',
+              role: 'group',
               'aria-label': t('sourceLabel'),
               'aria-describedby': hintId,
             }, ...options.map(option => h('label', {
@@ -564,14 +716,22 @@ window.__ModuleLoader__.load({
               'data-disabled': option.disabled || pending ? 'true' : 'false',
             },
             h('input', {
-              type: 'radio',
-              name: radioName,
+              type: 'checkbox',
               value: option.value,
               checked: option.selected,
               disabled: option.disabled || pending,
               onChange: () => {
                 if (pending || option.disabled) return
-                void changeSource(option.value)
+                if (option.key === 'off') {
+                  if (selectedIds.length === 0 && missingIds.length === 0) return
+                  void changeSource([])
+                  return
+                }
+                if (option.key.startsWith('missing:')) return
+                const next = selectedIds.includes(option.value)
+                  ? selectedIds.filter(id => id !== option.value)
+                  : [...selectedIds, option.value]
+                void changeSource(next)
               },
             }),
             h('span', null, option.label)))),
@@ -581,7 +741,11 @@ window.__ModuleLoader__.load({
               'aria-live': 'polite',
             }, pending
               ? t('saving')
-              : missing ? t('missingSourceHint') : active ? t('activeHint') : t('offHint')))
+              : missing
+                ? fmt(t, 'missingSourcesHint', { ids: missingIds.join(', ') })
+                : active
+                  ? fmt(t, 'activeHintCount', { count: String(selectedIds.length) })
+                  : t('offHint')))
         }
         panel = h('div', {
           id: popoverId,
@@ -621,6 +785,155 @@ window.__ModuleLoader__.load({
       }, h(BookGlyph, { size: 18 })),
       h('span', { id: tipId, role: 'tooltip', className: 'dsh-okb-tip' }, tooltip),
       panel)
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Left-sidebar model page                                                 */
+    /* ---------------------------------------------------------------------- */
+
+    /** @param {any} route @returns {string} select value */
+    function modelValue(route) {
+      if (route === null || route === undefined) return ''
+      if (typeof route.provider !== 'string' || typeof route.model !== 'string') return ''
+      return JSON.stringify([route.provider, route.model])
+    }
+
+    /** @param {string} value @returns {{provider:string, model:string} | null} */
+    function parseModelValue(value) {
+      if (typeof value !== 'string' || value === '') return null
+      try {
+        const parsed = JSON.parse(value)
+        if (Array.isArray(parsed) && parsed.length === 2
+          && typeof parsed[0] === 'string' && parsed[0] !== ''
+          && typeof parsed[1] === 'string' && parsed[1] !== '') {
+          return { provider: parsed[0], model: parsed[1] }
+        }
+      } catch {
+        // An unparseable select value is treated as the inherit choice.
+      }
+      return null
+    }
+
+    /** @param {any} data @param {{provider:string, model:string} | null} route @returns {string} */
+    function modelDisplayName(data, route) {
+      if (route === null) return ''
+      const providers = data !== null && data !== undefined && Array.isArray(data.providers) ? data.providers : []
+      const provider = providers.find(item => item.id === route.provider)
+      const model = provider && Array.isArray(provider.models)
+        ? provider.models.find(item => item.id === route.model) : undefined
+      return `${String(provider ? provider.name : route.provider)} · ${String(model ? model.name : route.model)}`
+    }
+
+    /**
+     * Global model selector for the KB subagent, opened from the left sidebar.
+     * The value is stored by the Host in the plugin state file.
+     * @param {any} props - main-panel slot props carrying t.
+     * @returns {any}
+     */
+    function ModelSettingsPage(props) {
+      const t = typeof props?.t === 'function' ? props.t : (key) => en[key] || key
+      const [view, setView] = useState({ phase: 'loading', data: null, error: '' })
+      const [reloadTick, setReloadTick] = useState(0)
+      const [pending, setPending] = useState(false)
+      const [notice, setNotice] = useState('')
+
+      useEffect(() => {
+        let cancelled = false
+        const controller = new AbortController()
+        setView({ phase: 'loading', data: null, error: '' })
+        postJson('/model', {}, controller.signal).then((data) => {
+          if (cancelled) return
+          setView({ phase: 'ready', data, error: '' })
+        }).catch((error) => {
+          if (cancelled || (error && error.name === 'AbortError')) return
+          setView({ phase: 'error', data: null, error: error && error.message ? String(error.message) : '' })
+        })
+        return () => {
+          cancelled = true
+          controller.abort()
+        }
+      }, [reloadTick])
+
+      const chooseModel = useCallback(async (value) => {
+        const route = parseModelValue(value)
+        setPending(true)
+        setNotice('')
+        try {
+          const data = await postJson('/model/select', { selection: route })
+          setView({ phase: 'ready', data, error: '' })
+          setNotice(route === null
+            ? t('modelSavedInherited')
+            : fmt(t, 'modelSavedOverride', { model: modelDisplayName(data, route) }))
+        } catch (error) {
+          setNotice(fmt(t, 'modelSaveFailed', {
+            message: error && error.message ? String(error.message) : t('unknownError'),
+          }))
+        } finally {
+          setPending(false)
+        }
+      }, [t])
+
+      let content
+      if (view.phase === 'loading') {
+        content = h('div', { className: 'dsh-okb-page-status', role: 'status' }, t('modelLoading'))
+      } else if (view.phase === 'error') {
+        content = h(React.Fragment, null,
+          h('div', { className: 'dsh-okb-page-status', role: 'alert' },
+            fmt(t, 'modelLoadFailed', { message: view.error || t('unknownError') })),
+          h('button', {
+            type: 'button',
+            className: 'dsh-okb-page-button',
+            onClick: () => setReloadTick(value => value + 1),
+          }, t('retry')))
+      } else {
+        const data = view.data
+        const providers = Array.isArray(data.providers) ? data.providers : []
+        const groups = providers.filter(provider => Array.isArray(provider.models) && provider.models.length > 0)
+        const selectedValue = modelValue(data.selection)
+        const currentLabel = data.selection === null
+          ? t('modelSavedInherited')
+          : fmt(t, 'modelSavedOverride', { model: modelDisplayName(data, data.selection) })
+        content = h(React.Fragment, null,
+          h('div', { className: 'dsh-okb-page-card' },
+            h('label', { className: 'dsh-okb-page-field' },
+              h('span', { className: 'dsh-okb-page-field-label' }, t('modelSelectLabel')),
+              h('select', {
+                className: 'dsh-okb-page-select',
+                value: selectedValue,
+                disabled: pending,
+                'aria-label': t('modelSelectLabel'),
+                onChange: (event) => { void chooseModel(event.target.value) },
+              },
+              h('option', { value: '' }, t('inheritOption')),
+              ...groups.map(provider => h('optgroup', {
+                key: provider.id,
+                label: String(provider.name || provider.id),
+              }, ...provider.models.map(model => h('option', {
+                key: `${provider.id}/${model.id}`,
+                value: modelValue({ provider: provider.id, model: model.id }),
+              }, model.name === model.id ? model.id : `${model.name} (${model.id})`))))),
+              h('span', { className: 'dsh-okb-page-note' }, t('modelHint'))),
+            groups.length === 0
+              ? h('div', { className: 'dsh-okb-page-status', role: 'status' }, t('modelNoModels'))
+              : null,
+            h('div', { className: 'dsh-okb-page-status', role: 'status', 'aria-live': 'polite' }, currentLabel)),
+          data.warning ? h('div', { className: 'dsh-okb-page-warning', role: 'status' }, String(data.warning)) : null,
+          notice !== '' ? h('div', { className: 'dsh-okb-page-status', role: 'status', 'aria-live': 'polite' }, notice) : null,
+          pending ? h('div', { className: 'dsh-okb-page-status', role: 'status' }, t('modelSaving')) : null,
+          h('div', { className: 'dsh-okb-page-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-okb-page-button',
+              disabled: pending,
+              onClick: () => setReloadTick(value => value + 1),
+            }, t('retry'))))
+      }
+
+      return h('div', { className: 'dsh-okb-page' },
+        h('h1', { className: 'dsh-okb-page-title' }, t('modelTitle')),
+        h('p', { className: 'dsh-okb-page-note' }, t('modelIntro')),
+        h('p', { className: 'dsh-okb-page-note' }, t('modelScopeNote')),
+        content)
     }
 
     /* ---------------------------------------------------------------------- */
@@ -777,6 +1090,73 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-okb-msg' }, String(kb.message || t('unknownError'))))
     }
 
+    /**
+     * Dedicated card for `kb_ask`: the main Session sees the distilled answer
+     * and verified citations returned by the KB subagent, never the raw notes.
+     * @param {any} props - tool.call.toolview props.
+     * @returns {any}
+     */
+    function KbAskView(props) {
+      const { t, phase, block } = props
+      const question = rawArgument(block, 'question')
+      if (phase !== 'result') {
+        return h(KbCard, { t, tone: 'muted', title: t('askPreparing') },
+          question === '' ? null : h('div', { className: 'dsh-okb-query' }, fmt(t, 'queryLabel', { query: question })),
+          h('div', { className: 'dsh-okb-msg' }, t('askPreparing')))
+      }
+      if (block && block.isError) {
+        return h(KbCard, { t, tone: 'bad', title: t('badgeError') },
+          h('div', { className: 'dsh-okb-msg' }, fmt(t, 'errorText', { message: errorMessage(block, t) })))
+      }
+      const kb = kbMeta(block)
+      if (kb === null) {
+        return h(KbCard, { t, tone: 'muted', title: t('badgeDocument') },
+          h('div', { className: 'dsh-okb-msg' }, `${t('rawPreview')}: ${resultText(block)}`))
+      }
+      const shownQuestion = typeof kb.question === 'string' && kb.question !== '' ? kb.question : question
+      const sources = Array.isArray(kb.sources) ? kb.sources : []
+      const citations = Array.isArray(kb.citations) ? kb.citations : []
+      const warning = typeof kb.warning === 'string' && kb.warning !== ''
+        ? h('div', { className: 'dsh-okb-warning' }, fmt(t, 'askWarning', { text: kb.warning })) : null
+      const questionRow = shownQuestion === ''
+        ? null : h('div', { className: 'dsh-okb-query' }, fmt(t, 'queryLabel', { query: shownQuestion }))
+      if (kb.status === 'ok') {
+        return h(KbCard, { t, tone: 'good', title: t('badgeAsk'), tag: sources.join(', ') },
+          questionRow,
+          h('div', { className: 'dsh-okb-answer' }, String(kb.answer || '')),
+          citations.length > 0
+            ? h(React.Fragment, null,
+              h('div', { className: 'dsh-okb-count' }, fmt(t, 'askCitations', { count: String(citations.length) })),
+              h('ol', { className: 'dsh-okb-hits' }, ...citations.map((citation, index) => h('li', {
+                key: `${String(index)}:${String(citation.path)}:${String(citation.quote)}`,
+                className: 'dsh-okb-hit',
+              },
+              h('div', { className: 'dsh-okb-hittitle' }, `«${String(citation.note || '')}»`),
+              h('div', { className: 'dsh-okb-hitmeta' }, `${String(citation.source || '')} · ${String(citation.path || '')}`),
+              h('div', { className: 'dsh-okb-snippet' }, String(citation.quote || '')))))
+            )
+            : h('div', { className: 'dsh-okb-msg' }, t('askNoCitations')),
+          warning)
+      }
+      if (kb.status === 'empty') {
+        return h(KbCard, { t, tone: 'warn', title: t('badgeAskEmpty') },
+          questionRow,
+          h('div', { className: 'dsh-okb-answer' }, typeof kb.answer === 'string' && kb.answer !== '' ? String(kb.answer) : t('askEmptyFallback')),
+          warning)
+      }
+      if (kb.status === 'disabled') {
+        return h(KbCard, { t, tone: 'muted', title: t('badgeDisabled') },
+          h('div', { className: 'dsh-okb-msg' }, t('disabledHint')))
+      }
+      if (kb.status === 'invalid-question') {
+        return h(KbCard, { t, tone: 'warn', title: t('badgeInvalidQuestion') },
+          h('div', { className: 'dsh-okb-msg' }, t('invalidQuestionHint')))
+      }
+      return h(KbCard, { t, tone: 'bad', title: t('badgeUnavailable') },
+        h('div', { className: 'dsh-okb-msg' }, String(kb.message || t('unknownError'))),
+        warning)
+    }
+
     /* ---------------------------------------------------------------------- */
     /* Per-turn indicator                                                      */
     /* ---------------------------------------------------------------------- */
@@ -790,10 +1170,15 @@ window.__ModuleLoader__.load({
      */
     function collectKb(block, out, depth) {
       if (!block || typeof block !== 'object' || depth > 64) return
-      if (block.kind === 'tool-result' && (block.name === 'kb_search' || block.name === 'kb_read')) {
+      if (block.kind === 'tool-result' && (block.name === 'kb_search' || block.name === 'kb_read' || block.name === 'kb_ask')) {
         const kb = kbMeta(block)
         if (kb !== null) out.push(kb)
-        else out.push({ kind: block.name === 'kb_search' ? 'search' : 'read', status: block.isError ? 'error' : 'unknown' })
+        else {
+          out.push({
+            kind: block.name === 'kb_search' ? 'search' : block.name === 'kb_read' ? 'read' : 'ask',
+            status: block.isError ? 'error' : 'unknown',
+          })
+        }
       }
       if (Array.isArray(block.subCalls)) {
         for (const sub of block.subCalls) collectKb(sub, out, depth + 1)
@@ -823,6 +1208,8 @@ window.__ModuleLoader__.load({
         if (records.length === 0) return empty
         let readOk = false
         let searchOk = false
+        let askOk = false
+        let askEmpty = false
         let emptyResult = false
         let off = false
         let failed = false
@@ -850,6 +1237,23 @@ window.__ModuleLoader__.load({
                 noteKeys.add(typeof hit.path === 'string' && hit.path !== '' ? hit.path : `search:${String(hit.title ?? '')}`)
               }
             }
+          } else if (record.kind === 'ask') {
+            if (record.status === 'ok') {
+              askOk = true
+              if (Array.isArray(record.sources)) for (const source of record.sources) addUnique(sources, source)
+              const citations = Array.isArray(record.citations) ? record.citations : []
+              for (const citation of citations) {
+                addUnique(titles, citation.note)
+                noteKeys.add(typeof citation.path === 'string' && citation.path !== ''
+                  ? citation.path : `ask:${String(citation.note ?? '')}`)
+              }
+            } else if (record.status === 'empty') {
+              askEmpty = true
+            } else if (record.status === 'disabled') {
+              off = true
+            } else {
+              failed = true
+            }
           } else if (record.status === 'empty') {
             emptyResult = true
           } else if (record.status === 'disabled') {
@@ -861,7 +1265,8 @@ window.__ModuleLoader__.load({
         let state = 'none'
         if (readOk) state = 'used'
         else if (searchOk) state = 'found'
-        else if (emptyResult) state = 'empty'
+        else if (askOk) state = 'answered'
+        else if (emptyResult || askEmpty) state = 'empty'
         else if (off) state = 'off'
         else if (failed) state = 'error'
         return JSON.stringify({ state, sources: sources.slice(0, 4), titles: titles.slice(0, 4), count: noteKeys.size })
@@ -894,6 +1299,7 @@ window.__ModuleLoader__.load({
       let label = t('turnNone')
       if (state === 'used') label = fmt(t, 'turnRead', { sources: sources.length > 0 ? sources.join(', ') : '—' })
       else if (state === 'found') label = fmt(t, 'turnFound', { sources: sources.length > 0 ? sources.join(', ') : '—' })
+      else if (state === 'answered') label = fmt(t, 'turnAskFound', { sources: sources.length > 0 ? sources.join(', ') : '—' })
       else if (state === 'empty') label = t('turnEmpty')
       else if (state === 'off') label = t('turnOff')
       else if (state === 'error') label = t('turnError')
@@ -901,7 +1307,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-okb-turn', 'data-state': state },
           h('span', { className: 'dsh-okb-turn-dot', 'aria-hidden': 'true' }),
           h('span', null, label),
-          titles.length > 0 && (state === 'used' || state === 'found')
+          titles.length > 0 && (state === 'used' || state === 'found' || state === 'answered')
             ? h('span', { className: 'dsh-okb-turn-titles' },
               fmt(t, 'turnTitles', {
                 count: String(noteCount),
@@ -947,12 +1353,28 @@ window.__ModuleLoader__.load({
           label: () => t('sourceLabel'),
         }, SourcePicker))
 
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: MODEL_PANEL_ID,
+          locale: NS,
+        }, ModelSettingsPage))
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: MODEL_PANEL_ID,
+          order: 28,
+          locale: NS,
+          label: () => t('modelPanel'),
+        }, BookGlyph))
+
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
           name: 'tool.call.toolview', key: 'kb_search', locale: NS,
         }, KbSearchView))
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
           name: 'tool.call.toolview', key: 'kb_read', locale: NS,
         }, KbReadView))
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+          name: 'tool.call.toolview', key: 'kb_ask', locale: NS,
+        }, KbAskView))
 
         ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
           name: 'conversation.chat.turnTail',

@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-obsidian-kb",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Connects an Obsidian vault as a selectable knowledge base: a book icon with a source popover in the composer tool row, kb_search and kb_read tools limited to the chosen source, labelled result cards, and a per-answer badge showing whether the knowledge base was used.",
+  "description": "Connects Obsidian vaults as a multi-select knowledge base: the main Session asks kb_ask, an isolated fresh subagent searches and reads only the selected bases with kb_search/kb_read, returns a concise cited answer, and the left sidebar chooses the subagent model globally.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
